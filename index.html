@@ -63,6 +63,14 @@ textarea#codigo{width:100%;min-height:150px;font-family:ui-monospace,Consolas,mo
 [hidden]{display:none!important}
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;max-width:min(92vw,440px);padding:18px}
 dialog::backdrop{background:rgba(0,0,0,.6)}
+/* Guardia: telón que tapa la pregunta, marca del intento y reloj por pregunta */
+#telon{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto}
+#telon .tarjeta{max-width:480px;width:100%}
+body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
+#marca{position:fixed;inset:0;z-index:4;pointer-events:none;overflow:hidden;opacity:.07;font:700 1.1rem/2.6 ui-monospace,Consolas,monospace;letter-spacing:.3em;word-break:break-all;transform:rotate(-24deg) scale(1.7);color:var(--ink);-webkit-user-select:none;user-select:none}
+#reloj-q{font-variant-numeric:tabular-nums;font-size:.85rem;color:var(--muted);text-align:right;white-space:nowrap}
+#reloj-q.poco{color:var(--alert);font-weight:700}
+@media print{body{display:none!important}}
 </style>
 </head>
 <body>
@@ -102,12 +110,15 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
     <ul class="reglas">
       <li><b>Una pregunta por pantalla.</b> Al confirmar una respuesta pasa a la siguiente y <b>no puede volver</b>.</li>
       <li>Cada estudiante recibe las preguntas y las opciones en un orden distinto.</li>
-      <li><b>No salga de esta página</b> hasta terminar. Cada salida, a otra aplicación, a otra pestaña o a la pantalla de inicio, queda registrada con su hora, su duración y la pregunta en la que iba.</li>
+      <li id="r-salida"><b>No salga de esta página</b> hasta terminar. Cada salida, a otra aplicación, a otra pestaña o a la pantalla de inicio, queda registrada con su hora, su duración y la pregunta en la que iba.</li>
+      <li id="r-molestar" hidden>Antes de empezar ponga el teléfono en <b>No molestar</b> y cierre las demás aplicaciones: una llamada o un aviso que lo saque de la página cuenta como salida.</li>
+      <li id="r-tiempo" hidden></li>
       <li>Si se le va la señal, siga contestando: el examen funciona sin internet.</li>
       <li>Si el teléfono se apaga o la página se cierra, vuelva a abrirla: retoma donde iba y el reloj sigue corriendo.</li>
       <li>Al terminar le aparece un <b>código</b>. Cópielo y péguelo en la tarea del aula. Sin ese código su examen no llega.</li>
     </ul>
   </div>
+  <p class="error" id="p-aviso" role="alert"></p>
   <div class="fila"><button class="pri" id="b-empezar" type="button">Empezar el examen</button></div>
 </section>
 
@@ -115,8 +126,9 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 <section id="v-pregunta" hidden>
   <div class="barra"><div class="in">
     <div class="prog"><b id="q-num"></b><small id="q-bloque"></small><div class="pista"><i id="q-pista"></i></div></div>
-    <div id="reloj" aria-live="off"></div>
+    <div><div id="reloj" aria-live="off"></div><div id="reloj-q" hidden></div></div>
   </div></div>
+  <div id="marca" aria-hidden="true" hidden></div>
   <div class="wrap examen" id="q-cuerpo">
     <h2 id="q-titulo"></h2>
     <div class="vin" id="q-vineta"></div>
@@ -154,9 +166,18 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
   <div class="fila"><button id="dlg-no" type="button">Volver</button><button class="pri" id="dlg-si" type="button">Sí, seguir</button></div>
 </dialog>
 
+<!-- Telón de la guardia: tapa la pregunta mientras el estudiante está fuera de la página -->
+<div id="telon" role="alertdialog" aria-labelledby="t-titulo" aria-describedby="t-txt" hidden>
+  <div class="tarjeta">
+    <h2 id="t-titulo"></h2>
+    <p id="t-txt"></p>
+    <div class="fila"><button class="pri" id="t-boton" type="button"></button></div>
+  </div>
+</div>
+
 <script>
 "use strict";
-var VERSION = "1.0.0";
+var VERSION = "1.1.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -180,8 +201,9 @@ function texto(el, t) { el.textContent = t == null ? "" : t; }
 function confirmar(msg) {
   return new Promise(function (ok) {
     var d = $("dlg"); texto($("dlg-txt"), msg);
-    function fin(v) { d.close(); $("dlg-si").onclick = $("dlg-no").onclick = null; ok(v); }
+    function fin(v) { $("dlg-si").onclick = $("dlg-no").onclick = d.onclose = null; if (d.open) d.close(); ok(v); }
     $("dlg-si").onclick = function () { fin(true); }; $("dlg-no").onclick = function () { fin(false); };
+    d.onclose = function () { fin(false); };   /* si la guardia o Esc lo cierran, cuenta como «Volver» */
     if (d.showModal) d.showModal(); else ok(window.confirm(msg));
   });
 }
@@ -206,19 +228,128 @@ function reg(tipo, extra) {
 var oculto = null, desenfoque = null;
 document.addEventListener("visibilitychange", function () {
   if (!ST || ST.fin || !ST.inicio) return;
-  if (document.visibilityState === "hidden") { oculto = ahora(); reg("sale"); }
-  else { reg("vuelve", oculto ? ahora() - oculto : null); oculto = null; tick(); }
+  if (document.visibilityState === "hidden") { oculto = ahora(); reg("sale"); guardiaSale(); }
+  else { reg("vuelve", oculto ? ahora() - oculto : null); oculto = null; tick(); despierta(); setTimeout(guardiaVuelve, 250); }
 });
-window.addEventListener("blur", function () { if (ST && !ST.fin && ST.inicio && document.visibilityState === "visible") { desenfoque = ahora(); reg("desenfoque"); } });
-window.addEventListener("focus", function () { if (ST && !ST.fin && ST.inicio && desenfoque) { reg("enfoque", ahora() - desenfoque); desenfoque = null; } });
+window.addEventListener("blur", function () { if (ST && !ST.fin && ST.inicio && document.visibilityState === "visible") { desenfoque = ahora(); reg("desenfoque"); guardiaSale(); } });
+window.addEventListener("focus", function () { if (ST && !ST.fin && ST.inicio && desenfoque) { reg("enfoque", ahora() - desenfoque); desenfoque = null; } guardiaVuelve(); });
 window.addEventListener("pagehide", function () { if (ST && !ST.fin && ST.inicio) reg("cierra"); });
 window.addEventListener("online", function () { reg("en_linea"); });
 window.addEventListener("offline", function () { reg("sin_conexion"); });
 ["copy", "cut"].forEach(function (t) { document.addEventListener(t, function (ev) { if (ST && !ST.fin && ST.inicio && !$("v-pregunta").hidden) { reg("copia"); ev.preventDefault(); } }); });
 document.addEventListener("paste", function () { reg("pega"); });
 document.addEventListener("contextmenu", function (ev) { if (ST && !ST.fin && !$("v-pregunta").hidden) { reg("menu"); ev.preventDefault(); } });
-document.addEventListener("fullscreenchange", function () { reg(document.fullscreenElement ? "pantalla_completa" : "sale_pantalla_completa"); });
-window.addEventListener("resize", function () { if (ST && !ST.fin && ST.inicio && !$("v-pregunta").hidden) { clearTimeout(window.__rz); window.__rz = setTimeout(function () { reg("tamano", innerWidth + "x" + innerHeight); }, 400); } });
+document.addEventListener("fullscreenchange", function () { reg(document.fullscreenElement ? "pantalla_completa" : "sale_pantalla_completa"); revisarPantalla(); pintarTelon(); });
+window.addEventListener("resize", function () { if (ST && !ST.fin && ST.inicio && !$("v-pregunta").hidden) { clearTimeout(window.__rz); window.__rz = setTimeout(function () { reg("tamano", innerWidth + "x" + innerHeight); revisarPantalla(); pintarTelon(); }, 400); } });
+document.addEventListener("dragstart", function (ev) { if (enPregunta()) ev.preventDefault(); });
+window.addEventListener("beforeprint", function () { reg("imprime"); });
+document.addEventListener("keydown", function (ev) {
+  if (!enPregunta()) return;
+  var k = (ev.key || "").toLowerCase();
+  if (k === "printscreen") { reg("tecla_captura"); return; }
+  if (k === "f12" || ((ev.ctrlKey || ev.metaKey) && /^[psu]$/.test(k))) { reg("atajo", k); ev.preventDefault(); }
+});
+document.addEventListener("keyup", function (ev) { if (enPregunta() && (ev.key || "").toLowerCase() === "printscreen") reg("tecla_captura"); });
+
+/* ---------- guardia: salir de la página no sirve de nada ----------
+   Una página no puede impedir que el estudiante salga, pero sí puede hacer que salir no le rinda:
+   en cuanto pierde la página, la pregunta se tapa; si tarda más que la gracia en volver, esa
+   pregunta queda anulada (modo «anular») y la salida cuenta; a la salida número «max» el examen
+   termina solo. Lo configura el paquete cifrado (EX.guardia); sin ese campo, solo se registra. */
+var G = { modo: "registrar", gracia: 3, max: 3, segP: 0, activa: false };
+var TAPA = { fuera: false, completa: false, partida: false, aviso: null };
+var fueraDesde = null, pidiendoEn = 0, wl = null;
+function configurarGuardia() {
+  var g = (EX && EX.guardia) || {};
+  G.modo = /^(anular|avisar)$/.test(g.modo) ? g.modo : "registrar";
+  G.gracia = Math.max(0, Number(g.gracia_s != null ? g.gracia_s : 3) || 0);
+  G.max = Math.max(1, parseInt(g.max_salidas, 10) || 3);
+  G.segP = Math.max(0, parseInt(g.seg_pregunta, 10) || 0);
+  G.activa = G.modo !== "registrar";
+}
+function enPregunta() { return !!(ST && !ST.fin && ST.inicio && !$("v-pregunta").hidden); }
+function completaPosible() { return !!(document.fullscreenEnabled && document.documentElement.requestFullscreen) && !(ST && ST.sinCompleta); }
+function ventanaPartida() {
+  /* Pantalla dividida o ventana flotante en teléfono o tableta: la página ocupa menos de media pantalla */
+  if (!ST || ST.partidaOk || document.fullscreenElement) return false;
+  if (!window.matchMedia || !matchMedia("(pointer:coarse)").matches) return false;
+  var s = screen.width * screen.height;
+  return s > 0 && (innerWidth * innerHeight) / s < 0.5;
+}
+function revisarPantalla() {
+  if (!G.activa || !enPregunta()) { TAPA.completa = TAPA.partida = false; return; }
+  TAPA.completa = completaPosible() && !document.fullscreenElement && ahora() - pidiendoEn > 1500;
+  var p = ventanaPartida();
+  if (p && !TAPA.partida) reg("ventana_partida", innerWidth + "x" + innerHeight);
+  TAPA.partida = p;
+}
+function pintarTelon() {
+  var tapado = !!(TAPA.aviso || TAPA.fuera || TAPA.completa || TAPA.partida);
+  document.body.classList.toggle("tapado", tapado);
+  $("telon").hidden = !tapado;
+  if (!tapado) return;
+  if ($("dlg").open) $("dlg").close();
+  var ti, tx, bo;
+  if (TAPA.aviso) { ti = TAPA.aviso.titulo; tx = TAPA.aviso.txt; bo = "Seguir con el examen"; }
+  else if (TAPA.fuera) { ti = "Salió de la página del examen"; tx = "La pregunta está tapada y el tiempo que pase fuera se está contando. Vuelva ahora."; bo = "Volver al examen"; }
+  else if (TAPA.completa) { ti = "El examen va en pantalla completa"; tx = "La pregunta sigue tapada y el reloj sigue corriendo hasta que vuelva a pantalla completa."; bo = "Volver a pantalla completa"; }
+  else { ti = "La página debe ocupar toda la pantalla"; tx = (ST.partidaVeces ? "Sigue sin ocupar toda la pantalla. Si su equipo no lo permite, pulse otra vez: quedará anotado para el profesor." : "Cierre la pantalla dividida o la ventana flotante. La pregunta sigue tapada y el reloj sigue corriendo."); bo = "Ya está"; }
+  texto($("t-titulo"), ti); texto($("t-txt"), tx); texto($("t-boton"), bo);
+}
+function guardiaSale() {
+  if (!G.activa || !enPregunta() || TAPA.aviso) return;
+  if (fueraDesde == null) fueraDesde = ahora();
+  TAPA.fuera = true; pintarTelon();
+}
+function guardiaVuelve(forzar) {
+  if (fueraDesde == null || document.visibilityState !== "visible") return;
+  if (forzar !== true && !document.hasFocus()) return;   /* en el teléfono a veces hace falta el toque en el botón */
+  var ms = ahora() - fueraDesde; fueraDesde = null; TAPA.fuera = false;
+  juzgar(ms);
+}
+function juzgar(ms) {
+  if (ms <= G.gracia * 1000) { reg("salida_breve", ms); revisarPantalla(); pintarTelon(); return; }
+  ST.salidas = (ST.salidas || 0) + 1;
+  var n = null;
+  if (G.modo === "anular" && ST.pos < ST.orden.length && ST.mostradaPos === ST.pos) {
+    n = ST.pos + 1;
+    ST.resp[ST.orden[ST.pos].v] = [null, ahora() - ST.mostrada, "anulada"];
+    ST.pos++;
+  }
+  reg("falta", [ST.salidas, ms, n]);
+  if (ST.salidas >= G.max) { terminar("salidas"); return; }
+  var quedan = G.max - ST.salidas;
+  TAPA.aviso = { titulo: "Salió de la página del examen",
+    txt: "Estuvo fuera " + Math.round(ms / 1000) + " segundos." + (n ? " La pregunta " + n + " quedó anulada: cuenta en blanco y no vuelve." : "") +
+         " Lleva " + ST.salidas + " de " + G.max + " salidas" + (quedan === 1 ? ": a la próxima el examen termina solo." : ".") };
+  pintarTelon();
+}
+function teclado() { try { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(function () {}); } catch (e) {} }
+function despierta() { try { if (navigator.wakeLock && ST && ST.inicio && !ST.fin && document.visibilityState === "visible") navigator.wakeLock.request("screen").then(function (w) { wl = w; }, function () {}); } catch (e) {} }
+function pedirCompleta() {
+  var p; pidiendoEn = ahora();
+  try { p = document.documentElement.requestFullscreen(); } catch (e) { p = Promise.reject(e); }
+  Promise.resolve(p).then(teclado, function () { ST.sinCompleta = true; reg("completa_falla"); revisarPantalla(); pintarTelon(); });
+  setTimeout(function () { revisarPantalla(); pintarTelon(); }, 1700);
+}
+function marcaIntento() {
+  var m = $("marca");
+  if (!G.activa) { m.hidden = true; return; }
+  if (!m.textContent) { var c = ST.intento.slice(0, 6).toUpperCase() + "  ", s = ""; for (var i = 0; i < 400; i++) s += c; m.textContent = s; }
+  m.hidden = false;
+}
+$("t-boton").onclick = function () {
+  if (TAPA.aviso) { TAPA.aviso = null; pintarTelon(); mostrarPregunta(); return; }
+  if (TAPA.fuera) { guardiaVuelve(true); return; }
+  if (TAPA.completa) { pedirCompleta(); return; }
+  if (TAPA.partida) {
+    if (ventanaPartida()) {
+      if (!ST.partidaVeces) { ST.partidaVeces = 1; guardar(); pintarTelon(); return; }
+      ST.partidaOk = true; reg("partida_persistente", innerWidth + "x" + innerHeight);
+    }
+    revisarPantalla(); pintarTelon();
+  }
+};
 var canal = null;
 try {
   canal = new BroadcastChannel("examen-nazas");
@@ -261,10 +392,18 @@ async function abrir(clave, silencioso) {
   }
   try { sessionStorage.setItem(KEY + ":c", clave); } catch (e) {}
   aplicarPaleta(EX.paleta);
+  configurarGuardia();
   if (ST && ST.ex === EX.id && ST.inicio) {
     ST.recargas = (ST.recargas || 0) + 1; ST.ev.push([ahora() - ST.inicio, "reabre", ST.pos]); guardar();
     avisarCanal();
     if (ST.fin) { await terminar(ST.fin_motivo || "entregado"); return true; }
+    /* Cerrar la página y volver a abrirla también es salir: se mide desde el último latido.
+       El margen extra cubre lo que tarda una recarga honesta en un teléfono lento. */
+    if (G.activa && ST.mostradaPos === ST.pos) {
+      var l = 0; try { l = +localStorage.getItem(KEY + ":l") || 0; } catch (e) {}
+      var fuera = ahora() - (l || ST.mostrada);
+      if (fuera > (G.gracia + 10) * 1000) { ver("v-pregunta"); iniciarReloj(); juzgar(fuera); return true; }
+    }
     mostrarPregunta(); return true;
   }
   if (EX.cierre && ahora() > EX.cierre) {
@@ -280,6 +419,13 @@ function portada() {
   var t = n + " preguntas · " + EX.duracion_min + " minutos desde que pulse Empezar";
   if (EX.cierre) t += " · cierra el " + fecha(EX.cierre) + " aunque no haya terminado";
   texto($("p-datos"), t);
+  if (G.activa) {
+    $("r-salida").innerHTML = G.modo === "anular"
+      ? "<b>Si sale de esta página, pierde la pregunta.</b> Si pasa más de " + G.gracia + " segundos en otra aplicación, en otra pestaña, en una ventana flotante o en la pantalla de inicio, la pregunta que tenía en pantalla queda anulada: cuenta en blanco y no vuelve. Cerrar la página y volver a abrirla cuenta igual. <b>A la salida número " + G.max + " el examen termina solo.</b>"
+      : "<b>No salga de esta página.</b> Cada salida de más de " + G.gracia + " segundos, a otra aplicación, a otra pestaña, a una ventana flotante o a la pantalla de inicio, cuenta. <b>A la salida número " + G.max + " el examen termina solo.</b>";
+    $("r-molestar").hidden = false;
+  }
+  if (G.segP) { $("r-tiempo").innerHTML = "<b>Cada pregunta tiene " + G.segP + " segundos.</b> Cuando se acaban, se guarda lo que tenga marcado y pasa a la siguiente."; $("r-tiempo").hidden = false; }
   ver("v-portada");
 }
 
@@ -336,20 +482,29 @@ function mostrarPregunta() {
     b.onclick = function () { elegida = orig; Array.prototype.forEach.call(ops.children, function (c) { c.setAttribute("aria-checked", c === b ? "true" : "false"); }); actualizarBoton(); };
     ops.appendChild(b);
   });
-  ST.mostrada = ahora(); guardar();
+  /* El reloj de la pregunta no se reinicia al recargar: solo cuando la pregunta es nueva */
+  if (ST.mostradaPos !== ST.pos) { ST.mostrada = ahora(); ST.mostradaPos = ST.pos; }
+  guardar();
   actualizarBoton();
   ver("v-pregunta");
+  $("reloj-q").hidden = !G.segP;
+  marcaIntento(); revisarPantalla(); pintarTelon();
   iniciarReloj();
+}
+function avanzar(marca) {
+  var o = ST.orden[ST.pos], r = [elegida, ahora() - ST.mostrada];
+  if (marca) r.push(marca);
+  ST.resp[o.v] = r; ST.pos++; guardar();
+  mostrarPregunta();
 }
 function actualizarBoton() { texto($("b-seguir"), elegida === null ? "Dejar en blanco y seguir" : (ST.pos + 1 === ST.orden.length ? "Confirmar y terminar" : "Confirmar y seguir")); }
 
 $("b-seguir").onclick = async function () {
+  var p = ST.pos;
   if (elegida === null) { if (!(await confirmar("No ha elegido ninguna opción. Si sigue, esta pregunta queda en blanco y no podrá volver a ella."))) return; }
   else if (ST.pos + 1 === ST.orden.length) { if (!(await confirmar("Es la última pregunta. Al confirmar, el examen termina y se genera su código."))) return; }
-  var o = ST.orden[ST.pos];
-  ST.resp[o.v] = [elegida, ahora() - ST.mostrada];
-  ST.pos++; guardar();
-  mostrarPregunta();
+  if (ST.fin || ST.pos !== p || !$("telon").hidden) return;   /* mientras confirmaba, la guardia o el reloj ya movieron la pregunta */
+  avanzar();
 };
 
 function iniciarReloj() { if (!reloj) reloj = setInterval(tick, 1000); tick(); }
@@ -359,6 +514,14 @@ function tick() {
   if (r <= 0) { terminar(ST.limite === EX.cierre ? "cierre" : "tiempo"); return; }
   var m = Math.floor(r / 60000), s = Math.floor(r / 1000) % 60;
   var el = $("reloj"); texto(el, m + ":" + ("0" + s).slice(-2)); el.classList.toggle("poco", r < 5 * 60000);
+  if (!enPregunta() || fueraDesde != null) return;
+  /* Latido: prueba de que la página seguía a la vista. Lo lee abrir() cuando la página se reabre */
+  if (document.visibilityState === "visible") try { localStorage.setItem(KEY + ":l", String(ahora())); } catch (e) {}
+  if (G.segP && ST.mostradaPos === ST.pos && !TAPA.aviso) {
+    var rq = ST.mostrada + G.segP * 1000 - ahora(), eq = $("reloj-q");
+    if (rq <= 0) { if ($("dlg").open) $("dlg").close(); avanzar("tiempo"); return; }
+    texto(eq, "Esta pregunta: " + Math.ceil(rq / 1000) + " s"); eq.classList.toggle("poco", rq < 15000);
+  }
 }
 
 /* ---------- cierre y cifrado de la respuesta ---------- */
@@ -366,8 +529,12 @@ var terminando = false;
 async function terminar(motivo) {
   if (terminando) return; terminando = true;
   clearInterval(reloj); reloj = null;
+  fueraDesde = null; TAPA = { fuera: false, completa: false, partida: false, aviso: null }; pintarTelon();
+  if ($("dlg").open) $("dlg").close();
+  try { if (wl) wl.release(); } catch (e) {}
   if (!ST.fin) { ST.ev.push([ahora() - ST.inicio, "termina", ST.pos, motivo]); ST.fin = ahora(); ST.fin_motivo = motivo; guardar(); }
   var carga = { v: 1, motor: VERSION, ex: EX.id, int: ST.intento, ini: ST.inicio, fin: ST.fin, mot: ST.fin_motivo,
+    g: EX.guardia || null, sal: ST.salidas || 0,
     rec: ST.recargas, orden: ST.orden.map(function (o) { return [o.v, o.p]; }), resp: ST.resp, ev: ST.ev,
     ua: navigator.userAgent, pant: screen.width + "x" + screen.height };
   try { ST.codigo = await cifrarCarga(carga); }
@@ -400,7 +567,7 @@ function mostrarFin() {
   var ex = EX || PAQ || {};
   aplicarPaleta(ex.paleta);
   texto($("z-curso"), (EX && EX.curso) || PAQ.curso || "");
-  var m = { entregado: "Respondió todas las preguntas.", tiempo: "Se acabó el tiempo del examen.", cierre: "El examen llegó a su hora de cierre." }[ST.fin_motivo] || "";
+  var m = { entregado: "Respondió todas las preguntas.", tiempo: "Se acabó el tiempo del examen.", cierre: "El examen llegó a su hora de cierre.", salidas: "El examen terminó solo porque salió de la página más veces de las permitidas. Lo que alcanzó a responder va en el código." }[ST.fin_motivo] || "";
   texto($("z-motivo"), m);
   $("codigo").value = ST.codigo || "";
   var url = (EX && EX.entrega_url) || PAQ.entrega_url, tarea = (EX && EX.entrega_nombre) || PAQ.entrega_nombre;
@@ -433,8 +600,17 @@ $("f-clave").onsubmit = async function (ev) {
 };
 $("b-empezar").onclick = function () {
   if (EX.cierre && ahora() > EX.cierre) { texto($("p-datos"), "El examen ya cerró."); return; }
-  try { var d = document.documentElement; if (d.requestFullscreen) d.requestFullscreen().catch(function () {}); } catch (e) {}
-  crearIntento(); mostrarPregunta();
+  if (G.activa && screen.isExtended && !window.__avisoExt) {
+    window.__avisoExt = true;   /* se avisa una vez; si insiste, empieza y queda anotado: un falso positivo no deja a nadie fuera */
+    texto($("p-aviso"), "Parece que tiene una segunda pantalla conectada. Desconéctela y vuelva a pulsar Empezar. Si no tiene ninguna, pulse otra vez: quedará anotado para el profesor.");
+    return;
+  }
+  pidiendoEn = ahora();
+  try { var d = document.documentElement; if (d.requestFullscreen) d.requestFullscreen().then(teclado, function () {}); } catch (e) {}
+  crearIntento(); despierta();
+  if (screen.isExtended) reg("pantalla_extendida");
+  mostrarPregunta();
+  setTimeout(function () { revisarPantalla(); pintarTelon(); }, 1700);
 };
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(function () {});
