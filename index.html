@@ -193,7 +193,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.2.0";
+var VERSION = "1.3.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -251,8 +251,21 @@ document.addEventListener("visibilitychange", function () {
 window.addEventListener("blur", function () { if (ST && !ST.fin && ST.inicio && document.visibilityState === "visible") { desenfoque = ahora(); reg("desenfoque"); guardiaSale(); } });
 window.addEventListener("focus", function () { if (ST && !ST.fin && ST.inicio && desenfoque) { reg("enfoque", ahora() - desenfoque); desenfoque = null; } guardiaVuelve(); });
 window.addEventListener("pagehide", function () { if (ST && !ST.fin && ST.inicio) reg("cierra"); monFaro(); });
-window.addEventListener("online", function () { reg("en_linea"); });
-window.addEventListener("offline", function () { reg("sin_conexion"); });
+/* Red (motor 1.3.0): quedarse sin conexión y cambiar de red se registran y se avisan a la consola.
+   Nada se cierra por la red: el examen vive en el teléfono y una caída del wifi no debe costarle a nadie.
+   Solo Android dice si está en wifi o en datos (navigator.connection.type); el iPhone solo dice si hay conexión. */
+var sinRedDesde = null, redTipo = (navigator.connection && navigator.connection.type) || "";
+window.addEventListener("online", function () { reg("en_linea", sinRedDesde ? ahora() - sinRedDesde : null); sinRedDesde = null; });
+window.addEventListener("offline", function () { sinRedDesde = ahora(); reg("sin_conexion", redTipo || null); });
+try {
+  if (navigator.connection && navigator.connection.addEventListener)
+    navigator.connection.addEventListener("change", function () {
+      var t = navigator.connection.type || "";
+      if (!t || t === redTipo) return;
+      var antes = redTipo || "?"; redTipo = t;
+      reg("cambia_red", antes + ">" + t);
+    });
+} catch (e) {}
 ["copy", "cut"].forEach(function (t) { document.addEventListener(t, function (ev) { if (ST && !ST.fin && ST.inicio && !$("v-pregunta").hidden) { reg("copia"); ev.preventDefault(); } }); });
 document.addEventListener("paste", function () { reg("pega"); });
 document.addEventListener("contextmenu", function (ev) { if (ST && !ST.fin && !$("v-pregunta").hidden) { reg("menu"); ev.preventDefault(); } });
@@ -605,6 +618,7 @@ function crearIntento() {
   ST.meta = { curso: PAQ.curso, titulo: PAQ.titulo, paleta: PAQ.paleta, entrega_url: PAQ.entrega_url, entrega_nombre: PAQ.entrega_nombre };
   try { localStorage.setItem("examen:ultimo", KEY); } catch (e) {}
   ST.ev.push([0, "empieza", 0, navigator.userAgent]);
+  if (redTipo) ST.ev.push([0, "red_inicial", 0, redTipo]);
   guardar(); avisarCanal(); senal("empieza");
 }
 
