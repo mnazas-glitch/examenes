@@ -9,10 +9,18 @@ self.addEventListener("activate", function (e) {
     return Promise.all(ks.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
-/* Red primero (para que el examen nuevo y las correcciones lleguen); si no hay red, la copia guardada. */
+/* Red primero (para que el examen nuevo y las correcciones lleguen); si no hay red, la copia guardada.
+   Con señal mala la red no falla: se queda colgada. Por eso, si hay copia guardada, se espera a la red
+   solo 6 segundos y después se sirve la copia (5-dic-2026, para la descarga previa del semestral). */
+function conTope(p, ms, req) {
+  return caches.match(req, { ignoreSearch: true }).then(function (copia) {
+    if (!copia) return p;
+    return Promise.race([p, new Promise(function (_, no) { setTimeout(function () { no(new Error("tope")); }, ms); })]);
+  });
+}
 self.addEventListener("fetch", function (e) {
   if (e.request.method !== "GET" || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then(function (r) {
+  e.respondWith(conTope(fetch(e.request), 6000, e.request).then(function (r) {
     if (r && r.ok) { var copia = r.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, copia); }); }
     return r;
   }).catch(function () {

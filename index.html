@@ -89,6 +89,16 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
     </form>
   </div>
   <p class="muted">Escríbala tal como se la dictan, con espacios entre las palabras. Mayúsculas y tildes no importan.</p>
+  <div class="tarjeta" id="dl" hidden>
+    <p id="dl-estado"><b>Comprobando si el examen quedó guardado en este teléfono…</b></p>
+    <div id="dl-ok" hidden>
+      <p>Copie este comprobante y péguelo en la tarea <b id="dl-tarea">«Confirmación de descarga»</b> de Moodle. Así su profesor sabe que este teléfono ya tiene el examen.</p>
+      <textarea id="dl-codigo" readonly rows="3" aria-label="Comprobante de descarga" style="width:100%;font:13px/1.4 monospace"></textarea>
+      <div class="fila"><button class="pri" id="dl-copiar" type="button">Copiar comprobante</button></div>
+      <p class="muted" id="dl-msg" role="status"></p>
+      <p class="muted">Presente el examen en este mismo teléfono y en este mismo navegador. No use modo incógnito ni borre los datos del navegador antes de la clase.</p>
+    </div>
+  </div>
 </section>
 
 <!-- Sin examen publicado -->
@@ -377,7 +387,55 @@ async function cargar() {
   if (ST && ST.codigo) { mostrarFin(); return; }
   if (ST && clave) { if (await abrir(clave, true)) return; }
   ver("v-clave");
+  comprobante();
 }
+
+/* ---------- descarga previa: guardar el examen y dar el comprobante ----------
+   El service worker se instala después de que la página ya bajó el paquete, así que en la
+   primera visita el paquete no queda en la copia sin conexión. Por eso se guarda aquí,
+   explícitamente, y solo se da el comprobante si de verdad quedó guardado. */
+function dispositivo() {
+  var k = KEY + ":disp", d = null;
+  try { d = localStorage.getItem(k); } catch (e) {}
+  if (!d) { var u = new Uint8Array(8); crypto.getRandomValues(u); d = hex(u); try { localStorage.setItem(k, d); } catch (e) {} }
+  return d;
+}
+async function guardarCopia() {
+  if (!("caches" in window)) return false;
+  try {
+    if ("serviceWorker" in navigator) await Promise.race([navigator.serviceWorker.ready, new Promise(function (r) { setTimeout(r, 4000); })]);
+    var c = await caches.open("examenes-v1");
+    await c.addAll(["./", "index.html", "manifest.webmanifest", ARCHIVO]);
+    return !!(await caches.match(ARCHIVO, { ignoreSearch: true }));
+  } catch (e) {
+    try { return !!(await caches.match(ARCHIVO, { ignoreSearch: true })); } catch (e2) { return false; }
+  }
+}
+async function comprobante() {
+  if (!PAQ || !PAQ.llave) return;
+  $("dl").hidden = false;
+  if (PAQ.confirmacion_nombre) texto($("dl-tarea"), "«" + PAQ.confirmacion_nombre + "»");
+  var ok = await guardarCopia();
+  if (!ok) {
+    $("dl-estado").innerHTML = "<b>Todavía no quedó guardado.</b> Con internet, recargue esta página y espere a que aparezca el comprobante.";
+    return;
+  }
+  var cod = null;
+  try { cod = await cifrarCarga({ v: 1, tipo: "descarga", motor: VERSION, ex: PAQ.id, disp: dispositivo(), t: ahora(),
+                                  ua: navigator.userAgent, pant: screen.width + "x" + screen.height }, PAQ.llave, "DL1."); }
+  catch (e) { cod = null; }
+  if (!cod) { $("dl-estado").innerHTML = "<b>El examen quedó guardado</b>, pero este navegador no pudo generar el comprobante. Avísele a su profesor."; return; }
+  $("dl-estado").innerHTML = "<b>Listo: el examen quedó guardado en este teléfono.</b> En el aula funcionará aunque no haya señal.";
+  $("dl-codigo").value = cod;
+  $("dl-ok").hidden = false;
+}
+$("dl-copiar").addEventListener("click", async function () {
+  var ta = $("dl-codigo"), hecho = false;
+  ta.focus(); ta.select();
+  try { hecho = document.execCommand("copy"); } catch (e) {}
+  if (!hecho) { try { await navigator.clipboard.writeText(ta.value); hecho = true; } catch (e) {} }
+  texto($("dl-msg"), hecho ? "Copiado. Péguelo en la tarea de Moodle." : "Selecciónelo y cópielo a mano.");
+});
 
 async function abrir(clave, silencioso) {
   var c = normalizarClave(clave);
@@ -536,7 +594,7 @@ async function terminar(motivo) {
   var carga = { v: 1, motor: VERSION, ex: EX.id, int: ST.intento, ini: ST.inicio, fin: ST.fin, mot: ST.fin_motivo,
     g: EX.guardia || null, sal: ST.salidas || 0,
     rec: ST.recargas, orden: ST.orden.map(function (o) { return [o.v, o.p]; }), resp: ST.resp, ev: ST.ev,
-    ua: navigator.userAgent, pant: screen.width + "x" + screen.height };
+    ua: navigator.userAgent, pant: screen.width + "x" + screen.height, disp: dispositivo() };
   try { ST.codigo = await cifrarCarga(carga); }
   catch (e) { ST.codigo = "ERROR:" + (e && e.message || e); }
   guardar(); terminando = false;
@@ -549,10 +607,10 @@ async function comprimir(bytes) {
   var s = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
   return { b: new Uint8Array(await new Response(s).arrayBuffer()), gz: 1 };
 }
-async function cifrarCarga(carga) {
+async function cifrarCarga(carga, llave, prefijo) {
   var c = await comprimir(enc.encode(JSON.stringify(carga)));
   var plano = new Uint8Array(c.b.length + 1); plano[0] = c.gz; plano.set(c.b, 1);
-  var pub = await crypto.subtle.importKey("jwk", EX.llave, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
+  var pub = await crypto.subtle.importKey("jwk", llave || EX.llave, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
   var aes = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
   var bruta = new Uint8Array(await crypto.subtle.exportKey("raw", aes));
   var envuelta = new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, pub, bruta));
@@ -560,7 +618,7 @@ async function cifrarCarga(carga) {
   var ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, aes, plano));
   var todo = new Uint8Array(envuelta.length + 12 + ct.length);
   todo.set(envuelta, 0); todo.set(iv, envuelta.length); todo.set(ct, envuelta.length + 12);
-  return "EX1." + bytesAb64url(todo);
+  return (prefijo || "EX1.") + bytesAb64url(todo);
 }
 
 function mostrarFin() {
