@@ -82,6 +82,11 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
   <hr class="regla">
   <div class="tarjeta">
     <form id="f-clave" autocomplete="off">
+<div id="ced-caja" hidden>
+<label class="campo" for="ced">Su cédula</label>
+<input id="ced" type="text" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="Por ejemplo 4-812-1234">
+<p class="muted" id="ced-msg" style="margin:.3rem 0 1rem">Con ella su profesor sabe quién es usted mientras presenta. Escríbala con guiones.</p>
+</div>
       <label class="campo" for="clave">Clave del examen</label>
       <input id="clave" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="text" placeholder="La que el profesor da en el aula">
       <div class="fila"><button class="pri" id="b-abrir" type="submit">Abrir el examen</button></div>
@@ -96,6 +101,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
       <textarea id="dl-codigo" readonly rows="3" aria-label="Comprobante de descarga" style="width:100%;font:13px/1.4 monospace"></textarea>
       <div class="fila"><button class="pri" id="dl-copiar" type="button">Copiar comprobante</button></div>
       <p class="muted" id="dl-msg" role="status"></p>
+<p class="ok" id="dl-vivo" role="status" hidden></p>
       <p class="muted">Presente el examen en este mismo teléfono y en este mismo navegador. No use modo incógnito ni borre los datos del navegador antes de la clase.</p>
     </div>
   </div>
@@ -187,7 +193,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.1.0";
+var VERSION = "1.2.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -234,6 +240,7 @@ function reg(tipo, extra) {
   ST.ev.push(e);
   if (ST.ev.length > 3000) ST.ev.splice(1000, 1000, [ahora() - ST.inicio, "recortado", ST.pos]);
   guardar();
+  if (!/^(tamano|recortado|pantalla_completa|menu)$/.test(tipo)) senal(tipo, extra);
 }
 var oculto = null, desenfoque = null;
 document.addEventListener("visibilitychange", function () {
@@ -243,7 +250,7 @@ document.addEventListener("visibilitychange", function () {
 });
 window.addEventListener("blur", function () { if (ST && !ST.fin && ST.inicio && document.visibilityState === "visible") { desenfoque = ahora(); reg("desenfoque"); guardiaSale(); } });
 window.addEventListener("focus", function () { if (ST && !ST.fin && ST.inicio && desenfoque) { reg("enfoque", ahora() - desenfoque); desenfoque = null; } guardiaVuelve(); });
-window.addEventListener("pagehide", function () { if (ST && !ST.fin && ST.inicio) reg("cierra"); });
+window.addEventListener("pagehide", function () { if (ST && !ST.fin && ST.inicio) reg("cierra"); monFaro(); });
 window.addEventListener("online", function () { reg("en_linea"); });
 window.addEventListener("offline", function () { reg("sin_conexion"); });
 ["copy", "cut"].forEach(function (t) { document.addEventListener(t, function (ev) { if (ST && !ST.fin && ST.inicio && !$("v-pregunta").hidden) { reg("copia"); ev.preventDefault(); } }); });
@@ -366,6 +373,88 @@ try {
   canal.onmessage = function (m) { if (m.data && ST && m.data.ex === ST.ex && m.data.int !== ST.intento && !ST.fin) reg("otra_pestana"); };
 } catch (e) {}
 
+/* ---------- monitoreo en vivo (5-dic-2026) ----------
+   Si el paquete trae PAQ.monitoreo (la URL /exec de un Apps Script del profesor), la página le manda
+   señales cortas: bajó el examen, abrió, empezó, en qué pregunta va, cada salida, terminó. Nunca
+   preguntas ni respuestas. Las señales esperan en una cola guardada en el teléfono: si no hay red, el
+   examen sigue igual y la cola se vacía cuando vuelve la señal. La nota sale solo del código EX1. */
+var MON = { url: null, cola: [], vuelo: false, ultimo: 0, deb: null, ok: 0, ua: false };
+function normCed(c) {
+  return String(c == null ? "" : c).trim().toUpperCase().replace(/\s+/g, "").replace(/[\u2013\u2014]/g, "-")
+    .split("-").map(function (x) { return x.replace(/^0+(?=\d)/, ""); }).join("-");
+}
+function cedOk(c) { return /^[A-Z0-9]{1,4}(-[A-Z0-9]{1,6}){2,3}$/.test(c) && c.length <= 20; }
+function cedula() { var c = ""; try { c = localStorage.getItem("examen:ced") || ""; } catch (e) {} return normCed(c); }
+function monIniciar() {
+  var u = PAQ && PAQ.monitoreo;
+  MON.url = typeof u === "string" && (/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u) ||
+                                      /^http:\/\/(localhost|127\.0\.0\.1):\d+\/[a-z]*$/.test(u)) ? u : null;
+  if (!MON.url) return;
+  MON.cola = leer(KEY + ":mon") || [];
+  $("ced-caja").hidden = false; $("ced").value = cedula();
+}
+function monGuardar() { try { localStorage.setItem(KEY + ":mon", JSON.stringify(MON.cola)); } catch (e) {} }
+function monFase() { if (ST && (ST.fin || ST.codigo)) return "fin"; if (ST && ST.inicio) return "examen"; if (EX) return "portada"; return "clave"; }
+function monEstado() {
+  var c = navigator.connection;
+  return { fase: monFase(), pos: ST && ST.inicio ? ST.pos : null, n: ST && ST.orden ? ST.orden.length : (EX ? EX.escenarios.length : null),
+           sal: ST ? ST.salidas || 0 : 0, max: G.activa ? G.max : null, mot: (ST && ST.fin_motivo) || "", vis: document.visibilityState,
+           fuera: fueraDesde != null || oculto != null, red: navigator.onLine, v: VERSION, ini: (ST && ST.inicio) || null,
+           lim: (ST && ST.limite) || null, con: c && c.type ? String(c.type) : "" };
+}
+function senal(tipo, extra) {
+  if (!MON.url) return;
+  MON.cola.push([ahora(), tipo, ST && ST.inicio ? ST.pos : null, extra == null ? null : extra]);
+  if (MON.cola.length > 300) MON.cola.splice(0, MON.cola.length - 300);
+  monGuardar();
+  /* Al salir de la página el navegador congela los temporizadores: la salida se avisa en el acto con un faro */
+  if (tipo === "sale" || tipo === "desenfoque" || tipo === "cierra") monFaro(); else monPronto();
+}
+function monPronto(ms) { clearTimeout(MON.deb); MON.deb = setTimeout(monEnviar, ms != null ? ms : 600 + azar(1400)); }
+function monCuerpo(lote) {
+  var o = { op: "s", ex: PAQ.id, ced: cedula(), disp: dispositivo(), int: (ST && ST.intento) || "", t: ahora(), est: monEstado(), ev: lote };
+  if (!MON.ua) o.ua = navigator.userAgent;
+  return JSON.stringify(o);
+}
+function monFaro() {
+  if (!MON.url || !navigator.sendBeacon || !cedOk(cedula())) return;
+  try { navigator.sendBeacon(MON.url, new Blob([monCuerpo(MON.cola.slice(-50))], { type: "text/plain;charset=utf-8" })); } catch (e) {}
+}
+async function monEnviar() {
+  if (!MON.url || MON.vuelo || !cedOk(cedula())) return;
+  MON.vuelo = true;
+  var lote = MON.cola.slice(0, 50), bien = false, ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  var to = setTimeout(function () { if (ctl) ctl.abort(); }, 15000);
+  try {
+    var r = await fetch(MON.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: monCuerpo(lote),
+                                   redirect: "follow", cache: "no-store", signal: ctl ? ctl.signal : undefined });
+    var j = await r.json();
+    if (j && (j.ok || j.descartar)) { MON.cola.splice(0, lote.length); monGuardar(); bien = !!j.ok; }
+  } catch (e) {}
+  clearTimeout(to); MON.vuelo = false;
+  if (bien) { MON.ultimo = ahora(); MON.ok++; MON.ua = true; monVisto(); }
+  if (MON.cola.length) setTimeout(monEnviar, bien ? 300 + azar(500) : 4000 + azar(5000));
+}
+function monVisto() {
+  var p = $("dl-vivo");
+  if (!p || $("v-clave").hidden || $("dl-ok").hidden) return;
+  p.hidden = false; texto(p, "Su profesor ya ve en su consola que este teléfono tiene el examen (cédula " + cedula() + ").");
+}
+/* Latido: cada 45 s durante el examen; antes, cada 2 min mientras la página está a la vista */
+setInterval(function () {
+  if (!MON.url || document.visibilityState !== "visible") return;
+  var enExamen = ST && ST.inicio && !ST.fin;
+  if (MON.cola.length || (ahora() - MON.ultimo > (enExamen ? 45000 : 120000) && monFase() !== "fin")) monEnviar();
+}, 5000);
+$("ced").addEventListener("input", function () {
+  var c = normCed(this.value), ok = cedOk(c);
+  try { if (ok) localStorage.setItem("examen:ced", c); } catch (e) {}
+  texto($("ced-msg"), ok ? "Cédula: " + c + "." : "Con ella su profesor sabe quién es usted mientras presenta. Escríbala con guiones.");
+  clearTimeout(window.__dlced);
+  if (ok && !$("dl-ok").hidden) window.__dlced = setTimeout(comprobante, 4000);   /* el comprobante lleva la cédula */
+  if (ok) monPronto(4000);   /* se espera a que termine de escribir: un número a medias sería otro estudiante */
+});
+
 /* ---------- carga del paquete ---------- */
 async function cargar() {
   var r;
@@ -379,6 +468,7 @@ async function cargar() {
     ver("v-vacio"); return;
   }
   KEY = "examen:" + PAQ.id;
+  monIniciar();
   aplicarPaleta(PAQ.paleta);
   texto($("c-curso"), PAQ.curso || "Examen"); texto($("c-titulo"), PAQ.titulo || "Examen en línea");
   document.title = (PAQ.titulo || "Examen");
@@ -421,13 +511,17 @@ async function comprobante() {
     return;
   }
   var cod = null;
-  try { cod = await cifrarCarga({ v: 1, tipo: "descarga", motor: VERSION, ex: PAQ.id, disp: dispositivo(), t: ahora(),
+  try { cod = await cifrarCarga({ v: 1, tipo: "descarga", motor: VERSION, ex: PAQ.id, disp: dispositivo(), ced: cedula(), t: ahora(),
                                   ua: navigator.userAgent, pant: screen.width + "x" + screen.height }, PAQ.llave, "DL1."); }
   catch (e) { cod = null; }
   if (!cod) { $("dl-estado").innerHTML = "<b>El examen quedó guardado</b>, pero este navegador no pudo generar el comprobante. Avísele a su profesor."; return; }
   $("dl-estado").innerHTML = "<b>Listo: el examen quedó guardado en este teléfono.</b> En el aula funcionará aunque no haya señal.";
   $("dl-codigo").value = cod;
   $("dl-ok").hidden = false;
+  var ya = null; try { ya = localStorage.getItem(KEY + ":dlsenal"); } catch (e) {}
+  if (!ya) { senal("descarga"); try { localStorage.setItem(KEY + ":dlsenal", "1"); } catch (e) {} }
+  else monPronto(800);
+  if (MON.url && !cedOk(cedula())) texto($("dl-msg"), "Escriba su cédula arriba para que su profesor vea que ya tiene el examen.");
 }
 $("dl-copiar").addEventListener("click", async function () {
   var ta = $("dl-codigo"), hecho = false;
@@ -439,6 +533,10 @@ $("dl-copiar").addEventListener("click", async function () {
 
 async function abrir(clave, silencioso) {
   var c = normalizarClave(clave);
+  if (MON.url && !cedOk(cedula()) && !(ST && ST.inicio)) {
+    if (!silencioso) texto($("e-clave"), "Escriba primero su cédula, con guiones.");
+    return false;
+  }
   try {
     var base = await crypto.subtle.importKey("raw", enc.encode(c), "PBKDF2", false, ["deriveKey"]);
     var k = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64aBytes(PAQ.sal), iterations: PAQ.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
@@ -452,7 +550,7 @@ async function abrir(clave, silencioso) {
   aplicarPaleta(EX.paleta);
   configurarGuardia();
   if (ST && ST.ex === EX.id && ST.inicio) {
-    ST.recargas = (ST.recargas || 0) + 1; ST.ev.push([ahora() - ST.inicio, "reabre", ST.pos]); guardar();
+    ST.recargas = (ST.recargas || 0) + 1; ST.ev.push([ahora() - ST.inicio, "reabre", ST.pos]); guardar(); senal("reabre");
     avisarCanal();
     if (ST.fin) { await terminar(ST.fin_motivo || "entregado"); return true; }
     /* Cerrar la página y volver a abrirla también es salir: se mide desde el último latido.
@@ -468,6 +566,7 @@ async function abrir(clave, silencioso) {
     texto($("e-clave"), "El examen cerró el " + fecha(EX.cierre) + ".");
     ver("v-clave"); return true;
   }
+  senal("abre");
   portada(); return true;
 }
 
@@ -476,6 +575,7 @@ function portada() {
   var n = EX.escenarios.length;
   var t = n + " preguntas · " + EX.duracion_min + " minutos desde que pulse Empezar";
   if (EX.cierre) t += " · cierra el " + fecha(EX.cierre) + " aunque no haya terminado";
+  if (MON.url) t += " · cédula " + cedula();
   texto($("p-datos"), t);
   if (G.activa) {
     $("r-salida").innerHTML = G.modo === "anular"
@@ -505,7 +605,7 @@ function crearIntento() {
   ST.meta = { curso: PAQ.curso, titulo: PAQ.titulo, paleta: PAQ.paleta, entrega_url: PAQ.entrega_url, entrega_nombre: PAQ.entrega_nombre };
   try { localStorage.setItem("examen:ultimo", KEY); } catch (e) {}
   ST.ev.push([0, "empieza", 0, navigator.userAgent]);
-  guardar(); avisarCanal();
+  guardar(); avisarCanal(); senal("empieza");
 }
 
 function buscar(o) {
@@ -553,6 +653,7 @@ function avanzar(marca) {
   var o = ST.orden[ST.pos], r = [elegida, ahora() - ST.mostrada];
   if (marca) r.push(marca);
   ST.resp[o.v] = r; ST.pos++; guardar();
+  if (MON.url) monPronto(1500 + azar(2500));
   mostrarPregunta();
 }
 function actualizarBoton() { texto($("b-seguir"), elegida === null ? "Dejar en blanco y seguir" : (ST.pos + 1 === ST.orden.length ? "Confirmar y terminar" : "Confirmar y seguir")); }
@@ -590,11 +691,11 @@ async function terminar(motivo) {
   fueraDesde = null; TAPA = { fuera: false, completa: false, partida: false, aviso: null }; pintarTelon();
   if ($("dlg").open) $("dlg").close();
   try { if (wl) wl.release(); } catch (e) {}
-  if (!ST.fin) { ST.ev.push([ahora() - ST.inicio, "termina", ST.pos, motivo]); ST.fin = ahora(); ST.fin_motivo = motivo; guardar(); }
+  if (!ST.fin) { ST.ev.push([ahora() - ST.inicio, "termina", ST.pos, motivo]); ST.fin = ahora(); ST.fin_motivo = motivo; guardar(); senal("termina", motivo); }
   var carga = { v: 1, motor: VERSION, ex: EX.id, int: ST.intento, ini: ST.inicio, fin: ST.fin, mot: ST.fin_motivo,
     g: EX.guardia || null, sal: ST.salidas || 0,
     rec: ST.recargas, orden: ST.orden.map(function (o) { return [o.v, o.p]; }), resp: ST.resp, ev: ST.ev,
-    ua: navigator.userAgent, pant: screen.width + "x" + screen.height, disp: dispositivo() };
+    ua: navigator.userAgent, pant: screen.width + "x" + screen.height, disp: dispositivo(), ced: cedula() };
   try { ST.codigo = await cifrarCarga(carga); }
   catch (e) { ST.codigo = "ERROR:" + (e && e.message || e); }
   guardar(); terminando = false;
