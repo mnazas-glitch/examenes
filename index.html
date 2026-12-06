@@ -152,7 +152,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
       <li id="r-tiempo" hidden></li>
       <li>Si se le va la señal, siga contestando: el examen funciona sin internet.</li>
       <li>Si el teléfono se apaga o la página se cierra, vuelva a abrirla: retoma donde iba y el reloj sigue corriendo.</li>
-      <li>Al terminar le aparece un <b>código</b>. Cópielo y péguelo en la tarea del aula. Sin ese código su examen no llega.</li>
+      <li id="r-codigo">Al terminar le aparece un <b>código</b>. Cópielo y péguelo en la tarea del aula. Sin ese código su examen no llega.</li>
     </ul>
   </div>
   <p class="error" id="p-aviso" role="alert"></p>
@@ -191,8 +191,10 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
     </div>
     <p id="z-copiado" class="ok" role="status"></p>
   </div>
+  <p class="aviso" id="z-envio" role="status" hidden></p>
   <div class="aviso">
-    <p><b>Ahora péguelo en el aula</b>, en la tarea <span id="z-tarea">de entrega de este examen</span>, y guarde los cambios. Hasta que lo pegue, su examen no ha llegado.</p>
+    <p id="z-pegar"><b>Ahora péguelo en el aula</b>, en la tarea <span id="z-tarea">de entrega de este examen</span>, y guarde los cambios. Hasta que lo pegue, su examen no ha llegado.</p>
+    <p id="z-pegar-op" hidden>Si su profesor lo pide, péguelo además en la tarea del aula y guarde los cambios.</p>
     <p id="z-enlace" hidden><a id="z-a" href="#" target="_blank" rel="noopener">Abrir la tarea en el aula</a></p>
   </div>
   <p class="muted">El código va cifrado: solo el profesor lo puede abrir. No muestra sus respuestas ni su nota. Si cierra esta página, al volver a abrirla el código sigue aquí.</p>
@@ -228,7 +230,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.5.0";
+var VERSION = "1.5.1";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -508,9 +510,26 @@ async function monCodigo() {
     if (j && (j.ok || j.descartar)) { ST.codEnv = j.ok ? ahora() : -1; guardar(); ok = true; }
   } catch (e) {}
   clearTimeout(to); codVuelo = false;
+  pintarEnvio();
   if (!ok) setTimeout(monCodigo, 5000 + azar(10000));
 }
 window.addEventListener("online", function () { setTimeout(monCodigo, 1000 + azar(3000)); });
+/* 1.5.1: la pantalla final dice si el código ya llegó al servidor del profesor */
+function pintarEnvio() {
+  var p = $("z-envio");
+  if (!p || !ST || !ST.codigo) return;
+  if (!urlMonitoreo((PAQ && PAQ.monitoreo) || (ST.meta && ST.meta.monitoreo))) { p.hidden = true; return; }
+  p.hidden = false;
+  if (ST.codEnv > 0) {
+    p.innerHTML = "<b>Su código ya llegó a su profesor</b> (" + new Date(ST.codEnv).toLocaleTimeString("es-PA", { hour: "numeric", minute: "2-digit" }) + "). Ya puede cerrar esta página.";
+  } else if (ST.codEnv === -1) {
+    p.innerHTML = "<b>Su código no entró por el envío automático.</b> Cópielo y péguelo en la tarea del aula, o muéstreselo a su profesor antes de salir.";
+  } else {
+    p.innerHTML = "<b>Enviando su código a su profesor…</b> No cierre esta página. Si no hay señal, se envía solo cuando vuelva.";
+  }
+  $("z-pegar").hidden = ST.codEnv !== -1;
+  $("z-pegar-op").hidden = ST.codEnv === -1;
+}
 function monVisto() {
   var p = $("dl-vivo");
   if (!p || $("v-clave").hidden || $("dl-ok").hidden) return;
@@ -658,6 +677,9 @@ function portada() {
       ? "<b>Si sale de esta página, pierde la pregunta.</b> Si pasa más de " + G.gracia + " segundos en otra aplicación, en otra pestaña, en una ventana flotante o en la pantalla de inicio, la pregunta que tenía en pantalla queda anulada: cuenta en blanco y no vuelve. Cerrar la página y volver a abrirla cuenta igual. <b>A la salida número " + G.max + " el examen termina solo.</b>"
       : "<b>No salga de esta página.</b> Cada salida de más de " + G.gracia + " segundos, a otra aplicación, a otra pestaña, a una ventana flotante o a la pantalla de inicio, cuenta. <b>A la salida número " + G.max + " el examen termina solo.</b>";
     $("r-molestar").hidden = false;
+  }
+  if (urlMonitoreo(EX.monitoreo || PAQ.monitoreo)) {   /* 1.5.1: el código viaja solo al servidor del profesor */
+    $("r-codigo").innerHTML = "Al terminar le aparece un <b>código</b>, que se envía solo a su profesor. <b>No cierre la página hasta ver el aviso de que llegó.</b> Si no hay señal, se envía solo cuando vuelva.";
   }
   if (G.segP) { $("r-tiempo").innerHTML = "<b>Cada pregunta tiene " + G.segP + " segundos.</b> Cuando se acaban, se guarda lo que tenga marcado y pasa a la siguiente."; $("r-tiempo").hidden = false; }
   ver("v-portada");
@@ -810,6 +832,7 @@ function mostrarFin() {
   var url = (EX && EX.entrega_url) || PAQ.entrega_url, tarea = (EX && EX.entrega_nombre) || PAQ.entrega_nombre;
   if (tarea) texto($("z-tarea"), "«" + tarea + "»");
   if (url && /^https:\/\//.test(url)) { $("z-a").href = url; $("z-enlace").hidden = false; }
+  pintarEnvio();
   ver("v-fin");
   cargarRevision();
 }
