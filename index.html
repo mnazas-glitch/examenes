@@ -96,7 +96,30 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 .rvo.sel:not(.cor) .tag{color:var(--alert)}
 .rvexp{margin:12px 0 0;padding:4px 0 4px 12px;border-left:4px solid var(--acc);max-width:72ch}
 .rvexp b{display:block;color:var(--acc);font-size:.85rem;letter-spacing:.04em;text-transform:uppercase}
-@media print{body{display:none!important}}
+@media print{body:not(.imp){display:none!important}}
+/* 1.8.2: constancia de resultado, una página carta, lo único que se imprime */
+#constancia{background:#fff;color:#111;font:12px/1.3 Aptos,Calibri,Arial,sans-serif;max-width:780px;margin:12px auto;padding:22px 26px;border-radius:8px}
+#constancia h1,#constancia h3{margin:0;text-align:center;font-size:13px;letter-spacing:.02em}
+#constancia h4{margin:10px 0 3px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid #999}
+#constancia p{margin:3px 0}#constancia table{border-collapse:collapse;width:100%;margin:3px 0}
+#constancia th,#constancia td{border:1px solid #999;padding:2px 5px;text-align:left;vertical-align:top}
+#constancia .gris th{background:#d9d9d9;text-align:center}#constancia .gris td{background:#f2f2f2;text-align:center;font-weight:700;font-size:14px}
+#constancia .msj{border:1px solid #999;background:#f6f6f6;padding:5px 8px}
+#constancia .bar{display:inline-block;height:8px;border-radius:2px;vertical-align:middle;margin-right:5px}
+#constancia .cuad{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;margin:3px 0}
+#constancia .cuad span{border:1px solid #999;text-align:center;font-size:10px;padding:1px 0;white-space:nowrap}
+#constancia .cuad .A{background:#ffd98a}#constancia .cuad b{display:inline-block;min-width:1.6em;color:#555;font-weight:400;margin-right:3px}
+#constancia .sinf{color:#b42318;font-weight:700;text-align:center}
+#constancia .firma-c{display:flex;gap:30px;align-items:flex-end;margin-top:8px}#constancia .firma-c div{flex:1;text-align:center}
+#constancia .firma-c img{max-height:60px;display:block;margin:0 auto}#constancia .linea{border-top:1px solid #111;margin-top:2px;padding-top:2px}
+#constancia .cpie{text-align:center;font-size:10px;color:#555;margin-top:8px}
+.rvtop{text-align:center}.rvtop .pct{font-size:3.2rem;font-weight:800;line-height:1;color:var(--acc)}.rvtop .msjr{text-align:left;max-width:60ch;margin:12px auto 0}
+@media print{@page{size:letter;margin:9mm}html,body.imp{background:#fff!important}#constancia{-webkit-print-color-adjust:exact;print-color-adjust:exact}body.imp>*:not(#constancia){display:none!important}
+  body.imp #constancia{margin:0;padding:0;max-width:none;font-size:9.5px;line-height:1.22;border-radius:0}
+  body.imp #constancia h3{font-size:11px}body.imp #constancia h4{margin:5px 0 2px;font-size:10px}
+  body.imp #constancia th,body.imp #constancia td{padding:1px 4px}body.imp #constancia .gris td{font-size:12px}
+  body.imp #constancia .msj{padding:3px 6px}body.imp #constancia .cuad span{font-size:9px;padding:0}
+  body.imp #constancia .firma-c{margin-top:4px}body.imp #constancia .firma-c img{max-height:44px}body.imp #constancia .cpie{margin-top:4px}}
 </style>
 </head>
 <body>
@@ -236,7 +259,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.8.1";
+var VERSION = "1.8.2";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -918,6 +941,7 @@ function mostrarFin() {
 var REVP = null, REV = null;
 async function cargarRevision() {
   if (REV) return;   /* ya abierta (o firmando): la lectura del horario de cada minuto no la vuelve a tapar */
+  if (ST && ST.revCerrada && ST.constancia) { mostrarConstancia(); return; }   /* 1.8.2: firmó, solo queda la constancia */
   $("rv").hidden = true; $("rv-res").hidden = true;
   if (!ST || !ST.codigo || !PAQ) return;
   if (!REVP) {
@@ -946,6 +970,9 @@ async function abrirRevision(clave, silencioso) {
     return false;
   }
   if (rv.id !== (ST.ex || PAQ.id)) { if (!silencioso) texto($("rv-err"), "Esa revisión es de otro examen."); return false; }
+  if (ST.revCerrada && ST.constancia) { mostrarConstancia(); return true; }
+  /* Firmó con un motor anterior (sin constancia guardada): se arma la constancia y la revisión no se vuelve a mostrar */
+  if (ST.firma && ST.firma.ok) { REV = rv; cerrarRevision(); return true; }
   REV = rv;
   try { sessionStorage.setItem(KEY + ":rc", clave); } catch (e) {}
   pintarRevision();
@@ -994,13 +1021,16 @@ function pintarRevision() {
     }
     tarjetas.push(q);
   });
-  var pp = REV.puntos_por_item || 1, total = n * pp, pts = bien * pp;
-  var c = rvEl("div", "tarjeta");
+  var K = constanciaDatos();
+  var c = rvEl("div", "tarjeta rvtop");
   c.appendChild(rvEl("h2", "", "Su revisión: " + (REV.titulo || "examen")));
-  c.appendChild(rvEl("p", "rvnota", num(pts) + " de " + num(total) + " puntos"));
+  c.appendChild(rvEl("p", "pct", fmtN(K.pct, 1) + " %"));
+  c.appendChild(rvEl("p", "rvnota", fmtN(K.obtenidos, 2) + " de " + fmtN(K.valor, 2) + " puntos"));
   var ul = rvEl("ul", "rvcifras");
-  [bien + " correctas", mal + " incorrectas", blanco + " en blanco", anul + " anuladas"].forEach(function (t) { ul.appendChild(rvEl("li", "", t)); });
+  [bien + " correctas", mal + " incorrectas", (blanco + anul) + " en blanco o anuladas"].forEach(function (t) { ul.appendChild(rvEl("li", "", t)); });
   c.appendChild(ul);
+  c.appendChild(rvEl("p", "msjr", K.mensaje));
+  c.appendChild(rvEl("p", "aviso", "Puede revisar su examen una sola vez. Al firmar, la revisión se cierra y le queda solo su constancia."));
   c.appendChild(rvEl("p", "aviso", "La nota oficial es la que publica el profesor; esta revisión se calcula en su teléfono."));
   var f = rvEl("div", "fila"), b = rvEl("button", "", "Ocultar la revisión"); b.type = "button";
   b.onclick = function () { try { sessionStorage.removeItem(KEY + ":rc"); } catch (e) {} REV = null; R.hidden = true; R.innerHTML = ""; $("rv").hidden = false; $("rv-clave").value = ""; window.scrollTo(0, 0); };
@@ -1022,6 +1052,7 @@ async function huellaCodigo() {
 function bloqueFirma() {
   var c = rvEl("div", "tarjeta"); c.id = "firma";
   c.appendChild(rvEl("h2", "", "Confirme su revisión y fírmela"));
+  if (ST.firma && ST.firma.ok && REV) { cerrarRevision(); return c; }
   if (ST.firma && ST.firma.ok) {
     var fd = new Date(ST.firma.t);
     c.appendChild(rvEl("p", "ok", "Firmó su revisión el " + fd.toLocaleDateString("es-PA", { day: "numeric", month: "long", year: "numeric" }) + " a las " + fd.toLocaleTimeString("es-PA", { hour: "numeric", minute: "2-digit" }) + ". Su profesor ya tiene la constancia."));
@@ -1068,12 +1099,130 @@ function bloqueFirma() {
           huella: await huellaCodigo(), nombre: nom.value.trim(), img: img }) });
       var j = await r.json(); ok = !!(j && j.ok); msg = (j && j.error) || "";
     } catch (e) { msg = "No hay conexión. Vuelva a intentarlo cuando tenga señal."; }
-    if (ok) { ST.firma = { ok: true, t: ahora(), nombre: nom.value.trim(), img: img }; guardar(); c.replaceWith(bloqueFirma()); return; }
+    if (ok) { ST.firma = { ok: true, t: ahora(), nombre: nom.value.trim(), img: img, huella: await huellaCodigo() }; guardar(); cerrarRevision(); return; }
     bf.disabled = false; texto(bf, "Firmar y enviar"); texto(err, msg || "No se pudo enviar la firma. Vuelva a intentarlo.");
   };
   fila.appendChild(bb); fila.appendChild(bf); c.appendChild(fila); c.appendChild(err);
   return c;
 }
+/* ---------- 1.8.2: constancia de resultado y revisión de una sola vez ----------
+   Las reglas (rangos, mensajes, retro por tema, tipos) vienen en el paquete de revisión, de la misma fuente
+   que usa la laptop (reglas_constancia.py). Este cálculo replica reglas_constancia.datos(). */
+function esc(t) { return String(t == null ? "" : t).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+function fmtN(x, dec) { return Number(x || 0).toLocaleString("en-US", { maximumFractionDigits: dec, minimumFractionDigits: 0 }); }
+function r1(x) { return Math.round(x * 10) / 10; }
+var REGLAS_RESPALDO = { rangos: [[91, "Excelente desempeño."], [81, "Muy buen desempeño."], [71, "Buen desempeño."], [61, "Desempeño insuficiente."], [0, "Desempeño deficiente."]],
+  niveles: [[81, "alto"], [61, "medio"], [0, "bajo"]], retro_temas: {}, retro_generica: { alto: "", medio: "", bajo: "" }, tipos: {},
+  motivos: { entregado: "respondió todo", tiempo: "se acabó el tiempo", cierre: "llegó el cierre", salidas: "cerrado por salidas" } };
+function constanciaDatos() {
+  var R = REV.reglas || REGLAS_RESPALDO, M = REV.meta || {}, Gd = REV.guardia || {};
+  var por = function (p, lista) { p = r1(p); for (var i = 0; i < lista.length; i++) if (p >= lista[i][0]) return lista[i][1]; return lista[lista.length - 1][1]; };
+  var vars = {}, bloq = {};
+  REV.escenarios.forEach(function (e) { e.variantes.forEach(function (v) { vars[v.id] = v; bloq[v.id] = e.bloque || ""; }); });
+  var cuenta = { bien: 0, mal: 0, blanco: 0, anulada: 0 }, marcas = [], temas = {}, ordT = [], tipos = {};
+  ST.orden.forEach(function (o) {
+    var v = vars[o.v] || {}, r = ST.resp[o.v] || null, el = r ? r[0] : null, m;
+    if (r && r[2] === "anulada") m = "anulada"; else if (el === null || el === undefined) m = "blanco"; else if (el === v.correcta) m = "bien"; else m = "mal";
+    cuenta[m]++; marcas.push(m);
+    String(bloq[o.v] || "").split(" · ").map(function (x) { return x.trim(); }).filter(Boolean).forEach(function (eje) {
+      if (!temas[eje]) { temas[eje] = [0, 0]; ordT.push(eje); } temas[eje][0] += m === "bien" ? 1 : 0; temas[eje][1]++; });
+    var tp = (R.tipos || {})[String(v.eje || "").trim().toLowerCase()];
+    if (tp) { if (!tipos[tp]) tipos[tp] = [0, 0]; tipos[tp][0] += m === "bien" ? 1 : 0; tipos[tp][1]++; }
+  });
+  var n = ST.orden.length, pp = REV.puntos_por_item || 1, pe = n * pp, valor = Number(M.valor_total || pe || 0);
+  var escala = pe ? valor / pe : 1, obt = cuenta.bien * pp * escala, pct = valor ? obt / valor * 100 : 0;
+  var gracia = Gd.gracia_s != null ? Number(Gd.gracia_s) : 3, maximo = parseInt(Gd.max_salidas, 10) || 3, sal = [], nf = 0, ini = ST.inicio || 0;
+  (ST.ev || []).forEach(function (e) {
+    if (e.length < 3) return;
+    if (e[1] === "salida_breve") sal.push({ t: ini + e[0], ms: e[3] || 0, preg: Math.min(e[2] + 1, n), efecto: "Dentro del margen: sin efecto" });
+    else if (e[1] === "falta") { var x = Array.isArray(e[3]) ? e[3] : [null, 0, null]; nf++;
+      sal.push({ t: ini + e[0], ms: x[1] || 0, preg: x[2] || Math.min(e[2] + 1, n), efecto: x[2] ? "Pregunta " + x[2] + " anulada" : "Salida contada (" + nf + " de " + maximo + ")" }); }
+  });
+  var lt = Object.keys(temas).map(function (eje) { var t = temas[eje], p = t[1] ? t[0] / t[1] * 100 : 0, nv = por(p, R.niveles);
+    return { tema: eje.replace(" — ", ": ").replace(" – ", ": ").trim(), eje: eje, bien: t[0], total: t[1], pct: r1(p), nivel: nv, retro: ((R.retro_temas || {})[eje] || {})[nv] || (R.retro_generica || {})[nv] || "" }; });
+  lt.sort(function (a, b) { return a.tema < b.tema ? -1 : a.tema > b.tema ? 1 : 0; });
+  var OT = ["Aplicación", "Mejor interpretación", "Siguiente paso", "Recuerdo y mecanismo"];
+  var ltp = Object.keys(tipos).sort(function (a, b) { var ia = OT.indexOf(a), ib = OT.indexOf(b); return (ia < 0 ? 9 : ia) - (ib < 0 ? 9 : ib); })
+    .map(function (k) { return { tipo: k, bien: tipos[k][0], total: tipos[k][1], pct: r1(tipos[k][1] ? tipos[k][0] / tipos[k][1] * 100 : 0) }; });
+  return { v: 1, n: n, cuenta: cuenta, valor: valor, obtenidos: obt, pct: r1(pct), mensaje: por(pct, R.rangos), porcentaje_curso: M.porcentaje_curso || "",
+    ini: ini, fin: ST.fin, motivo: (R.motivos || {})[ST.fin_motivo] || ST.fin_motivo || "", duracion_min: M.duracion_min || (EX && EX.duracion_min) || null,
+    minutos: Math.round(((ST.fin || ini) - ini) / 60000), max_salidas: maximo, gracia_s: gracia, n_salidas: nf, salidas: sal,
+    anuladas: marcas.map(function (m, i) { return m === "anulada" ? i + 1 : 0; }).filter(Boolean), temas: lt, tipos: ltp, marcas: marcas,
+    meta: M, titulo: REV.titulo || "", cedula: cedula() };
+}
+function cerrarRevision() {
+  ST.constancia = constanciaDatos(); ST.revCerrada = true; REV = null; REVP = null;
+  try { sessionStorage.removeItem(KEY + ":rc"); } catch (e) {}
+  guardar(); mostrarConstancia();
+}
+function constanciaEl(K, firma) {
+  var M = K.meta || {}, d = rvEl("div"); d.id = "constancia";
+  var tx = function (tag, cls, t) { var e = rvEl(tag, cls, t); d.appendChild(e); return e; };
+  [M.universidad || "Universidad Autónoma de Chiriquí", (M.facultad || "Facultad de Medicina") + ", " + (M.escuela || "Escuela de Medicina"),
+   "Curso " + (M.curso || ""), (M.titulo || "Examen semestral") + ". Constancia de resultado"].forEach(function (l) { tx("h3", "", l.toUpperCase()); });
+  var fecha = M.fecha || new Date(K.ini).toLocaleDateString("es-PA", { day: "numeric", month: "long", year: "numeric" });
+  var p1 = tx("p"); p1.innerHTML = "<b>Facilitador:</b> " + esc(M.docente || "Dr. Manuel S. Nazas R.") + " &nbsp; <b>Fecha:</b> " + esc(fecha) + " &nbsp; <b>Modalidad:</b> examen en línea";
+  var p2 = tx("p"); p2.innerHTML = "<b>Nombre:</b> " + esc((firma && firma.nombre) || "") + " &nbsp; <b>Cédula:</b> " + esc(K.cedula || "");
+  if (!firma) tx("p", "sinf", "Sin firma de revisión");
+  var t = tx("table", "gris");
+  t.innerHTML = "<tr><th>Valor de la prueba</th><th>Puntos obtenidos</th><th>Porcentaje del curso</th><th>Calificación de la prueba</th></tr><tr><td>" +
+    fmtN(K.valor, 2) + " puntos</td><td>" + fmtN(K.obtenidos, 2) + "</td><td>" + esc(K.porcentaje_curso) + "</td><td>" + fmtN(K.pct, 1) + " %</td></tr>";
+  tx("h4", "", "Desempeño"); tx("p", "msj", K.mensaje);
+  tx("h4", "", "Tiempos del examen");
+  tx("p").innerHTML = "<b>Inició:</b> " + hora(K.ini) + " &nbsp; <b>Terminó:</b> " + (K.fin ? hora(K.fin) : "") + " &nbsp; <b>Tiempo empleado:</b> " + K.minutos +
+    (K.duracion_min ? " de " + K.duracion_min : "") + " min &nbsp; <b>Cómo terminó:</b> " + esc(K.motivo);
+  tx("h4", "", "Salidas de la página");
+  if (!K.salidas.length) tx("p", "", "No salió de la página del examen.");
+  else {
+    tx("p", "", K.n_salidas + " de " + K.max_salidas + " permitidas · margen de " + fmtN(K.gracia_s, 1) + " s");
+    var ts = tx("table"); ts.innerHTML = "<tr><th>Hora</th><th>Duración fuera</th><th>Pregunta en pantalla</th><th>Consecuencia</th></tr>" +
+      K.salidas.map(function (x) { return "<tr><td>" + new Date(x.t).toLocaleTimeString("es-PA", { hour: "numeric", minute: "2-digit", second: "2-digit" }) + "</td><td>" + fmtN((x.ms || 0) / 1000, 1) + " s</td><td>" + x.preg + "</td><td>" + esc(x.efecto) + "</td></tr>"; }).join("");
+    if (K.anuladas.length) tx("p", "", "Preguntas anuladas por salir de la página: " + K.anuladas.join(", ").replace(/, (\d+)$/, " y $1") + ". Cuentan en blanco y no vuelven.");
+  }
+  if (K.temas.length) {
+    tx("h4", "", "Desempeño por tema del curso");
+    var tt = tx("table"); tt.innerHTML = "<tr><th>Tema</th><th>Aciertos</th><th>Realimentación</th></tr>" + K.temas.map(function (x) {
+      var col = x.nivel === "alto" ? "#1e7b4a" : x.nivel === "medio" ? "#d99a00" : "#b42318";
+      return "<tr><td>" + esc(x.tema) + '</td><td style="white-space:nowrap"><span class="bar" style="width:' + Math.max(3, Math.round(x.pct * 0.6)) + "px;background:" + col + '"></span>' + x.bien + " de " + x.total + " (" + fmtN(x.pct, 1) + " %)</td><td>" + esc(x.retro) + "</td></tr>"; }).join("");
+    tx("p", "", "Algunas preguntas tocan dos temas y cuentan en ambos.").style.fontSize = "10px";
+  }
+  if (K.tipos.length) {
+    tx("h4", "", "Por tipo de pregunta");
+    var tq = tx("table"); tq.innerHTML = "<tr>" + K.tipos.map(function (x) { return "<th>" + esc(x.tipo) + "</th>"; }).join("") + "</tr><tr>" +
+      K.tipos.map(function (x) { return "<td>" + x.bien + " de " + x.total + " (" + fmtN(x.pct, 1) + " %)</td>"; }).join("") + "</tr>";
+  }
+  tx("h4", "", "Resultado por ítem");
+  var cu = tx("div", "cuad"), SIM = { bien: "C", mal: "X", blanco: "—", anulada: "A" };
+  K.marcas.forEach(function (m, i) { var s_ = rvEl("span", m === "anulada" ? "A" : ""); s_.appendChild(rvEl("b", "", String(i + 1))); s_.appendChild(document.createTextNode(SIM[m])); cu.appendChild(s_); });
+  tx("p", "", "C correcta (" + K.cuenta.bien + ") · X incorrecta (" + K.cuenta.mal + ") · — en blanco (" + K.cuenta.blanco + ") · A anulada por salir de la página (" + K.cuenta.anulada + ")").style.fontSize = "10px";
+  tx("h4", "", "Declaración de revisión");
+  if (firma) {
+    var fd = new Date(firma.t);
+    tx("p", "", "Declaro que revisé mis respuestas, la respuesta correcta y la realimentación de cada pregunta. Firmado desde mi teléfono el " +
+      fd.toLocaleDateString("es-PA", { day: "numeric", month: "long", year: "numeric" }) + " a las " + hora(firma.t).replace(/\.$/, "") + "." + (firma.huella ? " Huella del código: " + firma.huella + "." : ""));
+  } else tx("p", "", "El estudiante no firmó la revisión.");
+  var fc = tx("div", "firma-c"), a = rvEl("div"), b = rvEl("div");
+  if (firma && firma.img) { var im = rvEl("img"); im.src = firma.img; im.alt = "Firma del estudiante"; a.appendChild(im); }
+  a.appendChild(rvEl("div", "linea", "Firma del estudiante")); b.appendChild(rvEl("div", "linea", "Facilitador")); fc.appendChild(a); fc.appendChild(b);
+  tx("p", "cpie", "Página 1 de 1");
+  return d;
+}
+function mostrarConstancia() {
+  var R = $("rv-res"); R.innerHTML = ""; $("rv").hidden = true;
+  var c = rvEl("div", "tarjeta");
+  c.appendChild(rvEl("h2", "", "Su constancia de resultado"));
+  c.appendChild(rvEl("p", "ok", "Firmó su revisión. La revisión pregunta por pregunta ya se cerró; le queda esta constancia."));
+  var f = rvEl("div", "fila"), bp = rvEl("button", "pri", "Guardar mi constancia (PDF)"); bp.type = "button";
+  bp.onclick = function () { document.body.classList.add("imp"); setTimeout(function () { window.print(); }, 50); };
+  f.appendChild(bp); c.appendChild(f);
+  c.appendChild(rvEl("p", "muted", "En el teléfono, elija «Guardar como PDF» en la ventana de impresión."));
+  R.appendChild(c);
+  var viejo = $("constancia"); if (viejo) viejo.remove();
+  document.body.appendChild(constanciaEl(ST.constancia, ST.firma && ST.firma.ok ? ST.firma : null));
+  R.hidden = false;
+}
+window.addEventListener("afterprint", function () { document.body.classList.remove("imp"); });
+
 $("f-rv").onsubmit = async function (ev) {
   ev.preventDefault(); texto($("rv-err"), "");
   var v = $("rv-clave").value; if (!v.trim()) { texto($("rv-err"), "Escriba la clave de revisión."); return; }
