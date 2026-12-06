@@ -236,7 +236,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.8.0";
+var VERSION = "1.8.1";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -267,6 +267,7 @@ function urlMon() {
 function idExamen() { return (ST && ST.meta && ST.meta.id) || (PAQ && PAQ.id) || ""; }
 function ahoraSrv() { return Date.now() + HOFF; }
 function cierreEf() { return HOR && HOR.cierra ? HOR.cierra : (EX && EX.cierre) || 0; }
+function cierreTel() { var c = cierreEf(); return c ? (HOR && HOR.cierra ? c - HOFF : c) : 0; }
 function abreEf() { return HOR && HOR.abre ? HOR.abre : 0; }
 function hora(ms) { return new Date(ms).toLocaleTimeString("es-PA", { hour: "numeric", minute: "2-digit" }); }
 async function traerHorario() {
@@ -274,7 +275,9 @@ async function traerHorario() {
   if (!u || !ex || horVuelo) return;
   horVuelo = true;
   try {
-    var r = await fetch(u + (u.indexOf("?") < 0 ? "?" : "&") + "op=horario&ex=" + encodeURIComponent(ex), { cache: "no-store" });
+    var ctl = typeof AbortController !== "undefined" ? new AbortController() : null, to = setTimeout(function () { if (ctl) ctl.abort(); }, 8000);
+    var r = await fetch(u + (u.indexOf("?") < 0 ? "?" : "&") + "op=horario&ex=" + encodeURIComponent(ex), { cache: "no-store", signal: ctl ? ctl.signal : undefined });
+    clearTimeout(to);
     var j = await r.json();
     if (j && j.ok) {
       if (j.ahora) HOFF = j.ahora - Date.now();
@@ -290,9 +293,10 @@ function horarioGuardado() {
 }
 function aplicarHorario() {
   if (ST && ST.inicio && !ST.fin && EX) {
-    var lim = ST.inicio + EX.duracion_min * 60000, c = cierreEf();
-    if (c && c < lim) lim = c;
-    if (lim !== ST.limite) { ST.limite = lim; ST.porCierre = !!(c && c === lim); guardar(); }
+    /* El cierre es hora del servidor; el reloj del intento es el del teléfono: se convierte con HOFF */
+    var lim = ST.inicio + EX.duracion_min * 60000, c = cierreTel(), porC = false;
+    if (c && c < lim) { lim = c; porC = true; }
+    if (lim !== ST.limite) { ST.limite = lim; ST.porCierre = porC; guardar(); }
   }
   if (EX && !(ST && ST.inicio) && !$("v-portada").hidden) portada();
   if (ST && ST.codigo && !$("v-fin").hidden) cargarRevision();
@@ -637,6 +641,7 @@ async function cargar() {
   document.title = (PAQ.titulo || "Examen");
   ST = leer(KEY);
   var clave = null; try { clave = sessionStorage.getItem(KEY + ":c"); } catch (e) {}
+  if (ST && ST.codigo && /^ERROR:/.test(ST.codigo)) ST.codigo = null;   /* el cifrado falló: se rehace al abrir */
   if (ST && ST.codigo) { mostrarFin(); return; }
   if (ST && clave) { if (await abrir(clave, true)) return; }
   ver("v-clave");
@@ -768,7 +773,7 @@ function crearIntento() {
   ST = { ex: EX.id, intento: hex(id), inicio: ahora(), pos: 0, orden: orden, resp: {}, ev: [], recargas: 0,
          t0: performance.now(), mostrada: ahora(), fin: null, codigo: null };
   ST.limite = ST.inicio + EX.duracion_min * 60000;
-  if (cierreEf() && cierreEf() < ST.limite) { ST.limite = cierreEf(); ST.porCierre = true; }
+  if (cierreTel() && cierreTel() < ST.limite) { ST.limite = cierreTel(); ST.porCierre = true; }
   ST.meta = { id: PAQ.id, curso: PAQ.curso, titulo: PAQ.titulo, paleta: PAQ.paleta, entrega_url: PAQ.entrega_url, entrega_nombre: PAQ.entrega_nombre, monitoreo: PAQ.monitoreo || null };
   try { localStorage.setItem("examen:ultimo", KEY); } catch (e) {}
   ST.ev.push([0, "empieza", 0, navigator.userAgent]);
@@ -891,7 +896,8 @@ async function cifrarCarga(carga, llave, prefijo) {
 }
 
 function mostrarFin() {
-  setTimeout(monCodigo, 800 + azar(2500));
+  /* Si terminan todos juntos al cierre, los envíos se reparten en 20 s para no hacer fila en el servidor */
+  setTimeout(monCodigo, ST && (ST.fin_motivo === "cierre" || ST.fin_motivo === "tiempo") ? 800 + azar(20000) : 800 + azar(2500));
   var ex = EX || PAQ || {};
   aplicarPaleta(ex.paleta);
   texto($("z-curso"), (EX && EX.curso) || PAQ.curso || "");
@@ -911,6 +917,7 @@ function mostrarFin() {
    profesor da cuando abre la revisión. Todo se calcula en este teléfono a partir de ST.orden y ST.resp. */
 var REVP = null, REV = null;
 async function cargarRevision() {
+  if (REV) return;   /* ya abierta (o firmando): la lectura del horario de cada minuto no la vuelve a tapar */
   $("rv").hidden = true; $("rv-res").hidden = true;
   if (!ST || !ST.codigo || !PAQ) return;
   if (!REVP) {
@@ -919,9 +926,8 @@ async function cargarRevision() {
   }
   if (!REVP || !REVP.datos || REVP.id !== PAQ.id) return;
   $("rv").hidden = false;
-  if (REV) return;
   /* Con horario en el servidor, la revisión espera a su hora; a esa hora el servidor entrega la clave sola */
-  var espera = !!(HOR && HOR.rev && !HOR.abierta);
+  var espera = !!(HOR && HOR.rev && !HOR.abierta && ahoraSrv() < HOR.rev);   /* pasada la hora, sin señal, queda la clave manual */
   $("f-rv").hidden = espera; $("rv-intro").hidden = espera; $("rv-espera").hidden = !espera;
   if (espera) { texto($("rv-espera"), "La revisión de su examen se abre a las " + hora(HOR.rev) + ", cuando termina el período del examen. Deje esta página abierta o vuelva a entrar a esa hora: se abre sola."); return; }
   if (HOR && HOR.abierta && HOR.rc && await abrirRevision(HOR.rc, true)) return;
@@ -1052,6 +1058,7 @@ function bloqueFirma() {
     if (nom.value.trim().length < 5) { texto(err, "Escriba su nombre completo."); return; }
     if (trazos < 15) { texto(err, "Firme en el recuadro blanco."); return; }
     bf.disabled = true; texto(bf, "Enviando…");
+    if (!(ST.codEnv > 0)) { ST.codEnv = 0; await monCodigo(); }   /* la firma exige que su código esté en el servidor */
     var ch2 = document.createElement("canvas"); ch2.width = 420; ch2.height = 150;
     var x2 = ch2.getContext("2d"); x2.fillStyle = "#fff"; x2.fillRect(0, 0, 420, 150); x2.drawImage(cv, 0, 0, 420, 150);
     var img = ch2.toDataURL("image/png"), ok = false, msg = "";
