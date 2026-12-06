@@ -193,7 +193,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.3.0";
+var VERSION = "1.4.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -448,6 +448,34 @@ async function monEnviar() {
   if (bien) { MON.ultimo = ahora(); MON.ok++; MON.ua = true; monVisto(); }
   if (MON.cola.length) setTimeout(monEnviar, bien ? 300 + azar(500) : 4000 + azar(5000));
 }
+/* Respaldo del código (6-dic-2026): al terminar, el código EX1. viaja también al servidor de monitoreo,
+   que lo guarda en la hoja del profesor. Ya va cifrado con su llave pública: el servidor no lo lee. Así el
+   examen llega aunque Moodle esté caído o el estudiante no pegue el código. Se reintenta hasta que el
+   servidor confirma, también al reabrir la página; el estudiante no ve nada distinto. */
+var codVuelo = false;
+function urlMonitoreo(u) {
+  return typeof u === "string" && (/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u) ||
+                                   /^http:\/\/(localhost|127\.0\.0\.1):\d+\/[a-z]*$/.test(u)) ? u : null;
+}
+async function monCodigo() {
+  if (!ST || !ST.codigo || ST.codEnv || codVuelo || !/^EX1\./.test(ST.codigo)) return;
+  var url = urlMonitoreo((PAQ && PAQ.monitoreo) || (ST.meta && ST.meta.monitoreo));
+  var ex = (ST.meta && ST.meta.id) || (PAQ && PAQ.id);
+  if (!url || !ex || !cedOk(cedula())) return;
+  codVuelo = true;
+  var ok = false, ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  var to = setTimeout(function () { if (ctl) ctl.abort(); }, 20000);
+  try {
+    var r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, redirect: "follow", cache: "no-store",
+      body: JSON.stringify({ op: "c", ex: ex, ced: cedula(), int: ST.intento || "", disp: dispositivo(), t: ahora(), cod: ST.codigo }),
+      signal: ctl ? ctl.signal : undefined });
+    var j = await r.json();
+    if (j && (j.ok || j.descartar)) { ST.codEnv = j.ok ? ahora() : -1; guardar(); ok = true; }
+  } catch (e) {}
+  clearTimeout(to); codVuelo = false;
+  if (!ok) setTimeout(monCodigo, 5000 + azar(10000));
+}
+window.addEventListener("online", function () { setTimeout(monCodigo, 1000 + azar(3000)); });
 function monVisto() {
   var p = $("dl-vivo");
   if (!p || $("v-clave").hidden || $("dl-ok").hidden) return;
@@ -477,7 +505,7 @@ async function cargar() {
     /* Sin examen publicado: si este equipo ya terminó uno, se le vuelve a mostrar su código */
     var ult = null; try { ult = localStorage.getItem("examen:ultimo"); } catch (e) {}
     var previo = ult ? leer(ult) : null;
-    if (previo && previo.codigo && previo.meta) { ST = previo; PAQ = previo.meta; mostrarFin(); return; }
+    if (previo && previo.codigo && previo.meta) { ST = previo; PAQ = previo.meta; KEY = ult; mostrarFin(); return; }
     ver("v-vacio"); return;
   }
   KEY = "examen:" + PAQ.id;
@@ -615,7 +643,7 @@ function crearIntento() {
          t0: performance.now(), mostrada: ahora(), fin: null, codigo: null };
   ST.limite = ST.inicio + EX.duracion_min * 60000;
   if (EX.cierre && EX.cierre < ST.limite) ST.limite = EX.cierre;
-  ST.meta = { curso: PAQ.curso, titulo: PAQ.titulo, paleta: PAQ.paleta, entrega_url: PAQ.entrega_url, entrega_nombre: PAQ.entrega_nombre };
+  ST.meta = { id: PAQ.id, curso: PAQ.curso, titulo: PAQ.titulo, paleta: PAQ.paleta, entrega_url: PAQ.entrega_url, entrega_nombre: PAQ.entrega_nombre, monitoreo: PAQ.monitoreo || null };
   try { localStorage.setItem("examen:ultimo", KEY); } catch (e) {}
   ST.ev.push([0, "empieza", 0, navigator.userAgent]);
   if (redTipo) ST.ev.push([0, "red_inicial", 0, redTipo]);
@@ -737,6 +765,7 @@ async function cifrarCarga(carga, llave, prefijo) {
 }
 
 function mostrarFin() {
+  setTimeout(monCodigo, 800 + azar(2500));
   var ex = EX || PAQ || {};
   aplicarPaleta(ex.paleta);
   texto($("z-curso"), (EX && EX.curso) || PAQ.curso || "");
