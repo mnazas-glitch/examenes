@@ -230,7 +230,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.5.1";
+var VERSION = "1.6.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -450,7 +450,22 @@ function monEstado() {
   return { fase: monFase(), pos: ST && ST.inicio ? ST.pos : null, n: ST && ST.orden ? ST.orden.length : (EX ? EX.escenarios.length : null),
            sal: ST ? ST.salidas || 0 : 0, max: G.activa ? G.max : null, mot: (ST && ST.fin_motivo) || "", vis: document.visibilityState,
            fuera: fueraDesde != null || oculto != null, red: navigator.onLine, v: VERSION, ini: (ST && ST.inicio) || null,
-           lim: (ST && ST.limite) || null, con: c && c.type ? String(c.type) : "" };
+           lim: (ST && ST.limite) || null, con: c && c.type ? String(c.type) : "", r: respConsola() };
+}
+/* 1.6.0: las respuestas viajan a la consola del profesor como códigos, sin texto: «variante:opción
+   original:letra que vio», «variante:b» en blanco y «variante:x» anulada. Sin el banco, que solo está en
+   la laptop del profesor, no dicen nada. */
+function respConsola() {
+  if (!ST || !ST.orden || !ST.resp || !ST.inicio) return "";
+  var out = [];
+  for (var i = 0; i < ST.orden.length && i < 120; i++) {
+    var o = ST.orden[i], r = ST.resp[o.v];
+    if (!r) continue;
+    if (r[2] === "anulada") out.push(o.v + ":x");
+    else if (r[0] == null) out.push(o.v + ":b");
+    else out.push(o.v + ":" + r[0] + ":" + (o.p ? o.p.indexOf(r[0]) : ""));
+  }
+  return out.join(",");
 }
 function senal(tipo, extra) {
   if (!MON.url) return;
