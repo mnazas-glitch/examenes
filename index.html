@@ -207,7 +207,8 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
   <!-- Revisión: solo aparece si el sitio trae la revisión de este examen -->
   <div class="tarjeta" id="rv" hidden>
     <h2>Revisar mi examen</h2>
-    <p>Cuando el profesor lo indique, escriba aquí la clave de revisión. Verá sus preguntas en el orden en que las contestó, qué marcó, cuál era la correcta y por qué.</p>
+    <p class="aviso" id="rv-espera" hidden></p>
+    <p id="rv-intro">Cuando el profesor lo indique, escriba aquí la clave de revisión. Verá sus preguntas en el orden en que las contestó, qué marcó, cuál era la correcta y por qué.</p>
     <form id="f-rv" autocomplete="off">
       <label class="campo" for="rv-clave">Clave de revisión</label>
       <input id="rv-clave" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="La que el profesor da para la revisión">
@@ -235,7 +236,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.7.0";
+var VERSION = "1.8.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -252,6 +253,52 @@ function hex(u) { return Array.prototype.map.call(u, function (b) { return ("0" 
 function ahora() { return Date.now(); }
 function hora(ms) { return new Date(ms).toLocaleTimeString("es-PA", { hour: "numeric", minute: "2-digit" }); }
 function fecha(ms) { return new Date(ms).toLocaleString("es-PA", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }); }
+/* ---------- horario editable desde la consola (1.8.0) ----------
+   El profesor fija en su consola la hora de apertura, la de cierre y la de la revisión, y la puede cambiar si
+   hay un percance. El teléfono la lee del servidor de monitoreo (op=horario) y corrige su reloj con el del
+   servidor. Manda sobre el cierre que trae el paquete. La clave de la revisión la entrega el servidor solo
+   cuando ya pasó la hora de la revisión. Sin servidor o sin horario, todo sigue como antes. */
+var HOR = null, HOFF = 0, horVuelo = false;
+function urlMon() {
+  var u = MON.url || (ST && ST.meta && ST.meta.monitoreo) || null;
+  return typeof u === "string" && (/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u) ||
+                                   /^http:\/\/(localhost|127\.0\.0\.1):\d+\/[a-z]*$/.test(u)) ? u : null;
+}
+function idExamen() { return (ST && ST.meta && ST.meta.id) || (PAQ && PAQ.id) || ""; }
+function ahoraSrv() { return Date.now() + HOFF; }
+function cierreEf() { return HOR && HOR.cierra ? HOR.cierra : (EX && EX.cierre) || 0; }
+function abreEf() { return HOR && HOR.abre ? HOR.abre : 0; }
+function hora(ms) { return new Date(ms).toLocaleTimeString("es-PA", { hour: "numeric", minute: "2-digit" }); }
+async function traerHorario() {
+  var u = urlMon(), ex = idExamen();
+  if (!u || !ex || horVuelo) return;
+  horVuelo = true;
+  try {
+    var r = await fetch(u + (u.indexOf("?") < 0 ? "?" : "&") + "op=horario&ex=" + encodeURIComponent(ex), { cache: "no-store" });
+    var j = await r.json();
+    if (j && j.ok) {
+      if (j.ahora) HOFF = j.ahora - Date.now();
+      HOR = j.horario || null;
+      try { localStorage.setItem("examen:hor:" + ex, JSON.stringify({ h: HOR, off: HOFF })); } catch (e) {}
+      aplicarHorario();
+    }
+  } catch (e) {}
+  horVuelo = false;
+}
+function horarioGuardado() {
+  try { var g = JSON.parse(localStorage.getItem("examen:hor:" + idExamen()) || "null"); if (g) { HOR = g.h; HOFF = g.off || 0; } } catch (e) {}
+}
+function aplicarHorario() {
+  if (ST && ST.inicio && !ST.fin && EX) {
+    var lim = ST.inicio + EX.duracion_min * 60000, c = cierreEf();
+    if (c && c < lim) lim = c;
+    if (lim !== ST.limite) { ST.limite = lim; ST.porCierre = !!(c && c === lim); guardar(); }
+  }
+  if (EX && !(ST && ST.inicio) && !$("v-portada").hidden) portada();
+  if (ST && ST.codigo && !$("v-fin").hidden) cargarRevision();
+}
+setInterval(function () { if (document.visibilityState === "visible") traerHorario(); }, 60000);
+document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible" && !(ST && ST.inicio && !ST.fin)) traerHorario(); });
 function ver(id) { ["v-clave", "v-vacio", "v-portada", "v-pregunta", "v-fin"].forEach(function (v) { $(v).hidden = v !== id; }); window.scrollTo(0, 0); }
 function guardar() { try { localStorage.setItem(KEY, JSON.stringify(ST)); } catch (e) {} }
 function leer(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
@@ -579,11 +626,12 @@ async function cargar() {
     /* Sin examen publicado: si este equipo ya terminó uno, se le vuelve a mostrar su código */
     var ult = null; try { ult = localStorage.getItem("examen:ultimo"); } catch (e) {}
     var previo = ult ? leer(ult) : null;
-    if (previo && previo.codigo && previo.meta) { ST = previo; PAQ = previo.meta; KEY = ult; mostrarFin(); return; }
+    if (previo && previo.codigo && previo.meta) { ST = previo; PAQ = previo.meta; KEY = ult; horarioGuardado(); traerHorario(); mostrarFin(); return; }
     ver("v-vacio"); return;
   }
   KEY = "examen:" + PAQ.id;
   monIniciar();
+  horarioGuardado(); traerHorario();
   aplicarPaleta(PAQ.paleta);
   texto($("c-curso"), PAQ.curso || "Examen"); texto($("c-titulo"), PAQ.titulo || "Examen en línea");
   document.title = (PAQ.titulo || "Examen");
@@ -677,8 +725,8 @@ async function abrir(clave, silencioso) {
     }
     mostrarPregunta(); return true;
   }
-  if (EX.cierre && ahora() > EX.cierre) {
-    texto($("e-clave"), "El examen cerró el " + fecha(EX.cierre) + ".");
+  if (cierreEf() && ahoraSrv() > cierreEf()) {
+    texto($("e-clave"), "El examen cerró el " + fecha(cierreEf()) + ".");
     ver("v-clave"); return true;
   }
   senal("abre");
@@ -689,7 +737,8 @@ function portada() {
   texto($("p-curso"), EX.curso); texto($("p-titulo"), EX.titulo);
   var n = EX.escenarios.length;
   var t = n + " preguntas · " + EX.duracion_min + " minutos desde que pulse Empezar";
-  if (EX.cierre) t += " · cierra el " + fecha(EX.cierre) + " aunque no haya terminado";
+  if (abreEf() && ahoraSrv() < abreEf()) t += " · abre a las " + hora(abreEf());
+  if (cierreEf()) t += " · cierra a las " + hora(cierreEf()) + " aunque no haya terminado";
   if (MON.url) t += " · cédula " + cedula();
   texto($("p-datos"), t);
   if (G.activa) {
@@ -719,7 +768,7 @@ function crearIntento() {
   ST = { ex: EX.id, intento: hex(id), inicio: ahora(), pos: 0, orden: orden, resp: {}, ev: [], recargas: 0,
          t0: performance.now(), mostrada: ahora(), fin: null, codigo: null };
   ST.limite = ST.inicio + EX.duracion_min * 60000;
-  if (EX.cierre && EX.cierre < ST.limite) ST.limite = EX.cierre;
+  if (cierreEf() && cierreEf() < ST.limite) { ST.limite = cierreEf(); ST.porCierre = true; }
   ST.meta = { id: PAQ.id, curso: PAQ.curso, titulo: PAQ.titulo, paleta: PAQ.paleta, entrega_url: PAQ.entrega_url, entrega_nombre: PAQ.entrega_nombre, monitoreo: PAQ.monitoreo || null };
   try { localStorage.setItem("examen:ultimo", KEY); } catch (e) {}
   ST.ev.push([0, "empieza", 0, navigator.userAgent]);
@@ -789,7 +838,7 @@ function iniciarReloj() { if (!reloj) reloj = setInterval(tick, 1000); tick(); }
 function tick() {
   if (!ST || ST.fin || !ST.inicio) return;
   var r = ST.limite - ahora();
-  if (r <= 0) { terminar(ST.limite === EX.cierre ? "cierre" : "tiempo"); return; }
+  if (r <= 0) { terminar(ST.porCierre || ST.limite === (EX && EX.cierre) ? "cierre" : "tiempo"); return; }
   var m = Math.floor(r / 60000), s = Math.floor(r / 1000) % 60;
   var el = $("reloj"); texto(el, m + ":" + ("0" + s).slice(-2)); el.classList.toggle("poco", r < 5 * 60000);
   if (!enPregunta() || fueraDesde != null) return;
@@ -870,6 +919,12 @@ async function cargarRevision() {
   }
   if (!REVP || !REVP.datos || REVP.id !== PAQ.id) return;
   $("rv").hidden = false;
+  if (REV) return;
+  /* Con horario en el servidor, la revisión espera a su hora; a esa hora el servidor entrega la clave sola */
+  var espera = !!(HOR && HOR.rev && !HOR.abierta);
+  $("f-rv").hidden = espera; $("rv-intro").hidden = espera; $("rv-espera").hidden = !espera;
+  if (espera) { texto($("rv-espera"), "La revisión de su examen se abre a las " + hora(HOR.rev) + ", cuando termina el período del examen. Deje esta página abierta o vuelva a entrar a esa hora: se abre sola."); return; }
+  if (HOR && HOR.abierta && HOR.rc && await abrirRevision(HOR.rc, true)) return;
   var c = null; try { c = sessionStorage.getItem(KEY + ":rc"); } catch (e) {}
   if (c) await abrirRevision(c, true);
 }
@@ -1043,7 +1098,8 @@ $("f-clave").onsubmit = async function (ev) {
   $("b-abrir").disabled = false; texto($("b-abrir"), "Abrir el examen");
 };
 $("b-empezar").onclick = function () {
-  if (EX.cierre && ahora() > EX.cierre) { texto($("p-datos"), "El examen ya cerró."); return; }
+  if (cierreEf() && ahoraSrv() > cierreEf()) { texto($("p-datos"), "El examen ya cerró."); return; }
+  if (abreEf() && ahoraSrv() < abreEf()) { texto($("p-aviso"), "El examen abre a las " + hora(abreEf()) + ": quédese en esta pantalla y a esa hora pulse Empezar."); traerHorario(); return; }
   if (G.activa && screen.isExtended && !window.__avisoExt) {
     window.__avisoExt = true;   /* se avisa una vez; si insiste, empieza y queda anotado: un falso positivo no deja a nadie fuera */
     texto($("p-aviso"), "Parece que tiene una segunda pantalla conectada. Desconéctela y vuelva a pulsar Empezar. Si no tiene ninguna, pulse otra vez: quedará anotado para el profesor.");
