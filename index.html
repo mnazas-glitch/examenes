@@ -70,6 +70,27 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 #marca{position:fixed;inset:0;z-index:4;pointer-events:none;overflow:hidden;opacity:.07;font:700 1.1rem/2.6 ui-monospace,Consolas,monospace;letter-spacing:.3em;word-break:break-all;transform:rotate(-24deg) scale(1.7);color:var(--ink);-webkit-user-select:none;user-select:none}
 #reloj-q{font-variant-numeric:tabular-nums;font-size:.85rem;color:var(--muted);text-align:right;white-space:nowrap}
 #reloj-q.poco{color:var(--alert);font-weight:700}
+/* Revisión del examen (1.5.0): solo existe después del código */
+.rvres{margin:6px 0 0}
+.rvnota{font-family:var(--serif);font-size:1.5rem;margin:4px 0}
+.rvcifras{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0;padding:0;list-style:none}
+.rvcifras li{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+.rvq{background:var(--panel);border:1px solid var(--line);border-left:6px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+.rvq.bien{border-left-color:var(--acc2)}
+.rvq.mal{border-left-color:var(--alert)}
+.rvq.nd{border-left-color:var(--muted)}
+.rvest{display:inline-block;font-weight:700;font-size:.9rem;padding:4px 10px;border-radius:999px;border:2px solid var(--line);margin:0 0 8px}
+.rvq.bien .rvest{border-color:var(--acc2);color:var(--acc2)}
+.rvq.mal .rvest{border-color:var(--alert);color:var(--alert)}
+.rvo{display:flex;gap:12px;align-items:flex-start;background:var(--panel2);border:2px solid var(--line);border-radius:10px;padding:12px 14px;margin:8px 0;line-height:1.4}
+.rvo .l{flex:0 0 1.4em;font-weight:700;color:var(--muted)}
+.rvo.cor{border-color:var(--acc2)}
+.rvo.sel:not(.cor){border-color:var(--alert)}
+.rvo .tag{display:block;font-size:.85rem;font-weight:700;margin-top:4px}
+.rvo.cor .tag{color:var(--acc2)}
+.rvo.sel:not(.cor) .tag{color:var(--alert)}
+.rvexp{margin:12px 0 0;padding:4px 0 4px 12px;border-left:4px solid var(--acc);max-width:72ch}
+.rvexp b{display:block;color:var(--acc);font-size:.85rem;letter-spacing:.04em;text-transform:uppercase}
 @media print{body{display:none!important}}
 </style>
 </head>
@@ -175,6 +196,20 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
     <p id="z-enlace" hidden><a id="z-a" href="#" target="_blank" rel="noopener">Abrir la tarea en el aula</a></p>
   </div>
   <p class="muted">El código va cifrado: solo el profesor lo puede abrir. No muestra sus respuestas ni su nota. Si cierra esta página, al volver a abrirla el código sigue aquí.</p>
+
+  <!-- Revisión: solo aparece si el sitio trae la revisión de este examen -->
+  <div class="tarjeta" id="rv" hidden>
+    <h2>Revisar mi examen</h2>
+    <p>Cuando el profesor lo indique, escriba aquí la clave de revisión. Verá sus preguntas en el orden en que las contestó, qué marcó, cuál era la correcta y por qué.</p>
+    <form id="f-rv" autocomplete="off">
+      <label class="campo" for="rv-clave">Clave de revisión</label>
+      <input id="rv-clave" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="La que el profesor da para la revisión">
+      <div class="fila"><button class="pri" id="rv-abrir" type="submit">Abrir la revisión</button></div>
+      <p class="error" id="rv-err" role="alert"></p>
+    </form>
+    <p class="muted">La revisión usa lo que quedó guardado en este teléfono. Si cambió de teléfono o borró los datos del navegador, no podrá verla aquí.</p>
+  </div>
+  <div id="rv-res" class="rvres" hidden></div>
 </section>
 
 <dialog id="dlg">
@@ -193,7 +228,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.4.0";
+var VERSION = "1.5.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -776,7 +811,109 @@ function mostrarFin() {
   if (tarea) texto($("z-tarea"), "«" + tarea + "»");
   if (url && /^https:\/\//.test(url)) { $("z-a").href = url; $("z-enlace").hidden = false; }
   ver("v-fin");
+  cargarRevision();
 }
+
+/* ---------- revisión del examen (1.5.0) ----------
+   Solo después de ST.codigo. El paquete de revisión viaja cifrado junto al examen, con otra clave que el
+   profesor da cuando abre la revisión. Todo se calcula en este teléfono a partir de ST.orden y ST.resp. */
+var REVP = null, REV = null;
+async function cargarRevision() {
+  $("rv").hidden = true; $("rv-res").hidden = true;
+  if (!ST || !ST.codigo || !PAQ) return;
+  if (!REVP) {
+    var r; try { r = await fetch("revision.cifrado.json", { cache: "no-cache" }); } catch (e) { r = null; }
+    if (r && r.ok) { try { REVP = await r.json(); } catch (e) { REVP = null; } }
+  }
+  if (!REVP || !REVP.datos || REVP.id !== PAQ.id) return;
+  $("rv").hidden = false;
+  var c = null; try { c = sessionStorage.getItem(KEY + ":rc"); } catch (e) {}
+  if (c) await abrirRevision(c, true);
+}
+async function abrirRevision(clave, silencioso) {
+  var c = normalizarClave(clave), rv;
+  try {
+    var base = await crypto.subtle.importKey("raw", enc.encode(c), "PBKDF2", false, ["deriveKey"]);
+    var k = await crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64aBytes(REVP.sal), iterations: REVP.iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    rv = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64aBytes(REVP.iv) }, k, b64aBytes(REVP.datos))));
+  } catch (e) {
+    if (!silencioso) texto($("rv-err"), "Esa clave no abre la revisión. Revísela y vuelva a intentarlo.");
+    else try { sessionStorage.removeItem(KEY + ":rc"); } catch (e2) {}
+    return false;
+  }
+  if (rv.id !== (ST.ex || PAQ.id)) { if (!silencioso) texto($("rv-err"), "Esa revisión es de otro examen."); return false; }
+  REV = rv;
+  try { sessionStorage.setItem(KEY + ":rc", clave); } catch (e) {}
+  pintarRevision();
+  return true;
+}
+function rvEl(tag, cls, t) { var e = document.createElement(tag); if (cls) e.className = cls; if (t != null) e.textContent = t; return e; }
+function num(x) { return String(Math.round(x * 100) / 100); }
+function pintarRevision() {
+  var R = $("rv-res"); R.innerHTML = "";
+  var vars = {}, escs = {};
+  REV.escenarios.forEach(function (e) { escs[e.id] = e; e.variantes.forEach(function (v) { vars[v.id] = v; }); });
+  var n = ST.orden.length, bien = 0, mal = 0, blanco = 0, anul = 0, tarjetas = [];
+  ST.orden.forEach(function (o, i) {
+    var v = vars[o.v], e = escs[o.e] || {}, r = ST.resp[o.v] || null;
+    var el = r ? r[0] : null, marca = r && r[2] ? r[2] : "";
+    var estado;
+    if (marca === "anulada") { estado = "anulada"; anul++; }
+    else if (el === null || el === undefined) { estado = "blanco"; blanco++; }
+    else if (v && el === v.correcta) { estado = "bien"; bien++; }
+    else { estado = "mal"; mal++; }
+    var q = rvEl("article", "rvq " + (estado === "bien" ? "bien" : estado === "mal" ? "mal" : "nd"));
+    q.appendChild(rvEl("p", "cint", "Pregunta " + (i + 1) + " de " + n));
+    q.appendChild(rvEl("span", "rvest", { bien: "Correcta", mal: "Incorrecta", blanco: r ? "En blanco" : "Sin responder", anulada: "Anulada por salir de la página (cuenta en blanco)" }[estado]));
+    if (e.titulo) q.appendChild(rvEl("h2", "", e.titulo));
+    if (e.vineta) q.appendChild(rvEl("div", "vin", e.vineta));
+    if (e.img) { var im = rvEl("img", "fig"); im.src = e.img; im.alt = "Figura del caso"; q.appendChild(im); }
+    if (Array.isArray(e.tabla) && e.tabla.length) {
+      var tb = rvEl("table", "tab");
+      e.tabla.forEach(function (fila, j) { var tr = document.createElement("tr"); (Array.isArray(fila) ? fila : [fila]).forEach(function (c) { tr.appendChild(rvEl(j ? "td" : "th", "", c)); }); tb.appendChild(tr); });
+      q.appendChild(tb);
+    } else if (typeof e.tabla === "string" && e.tabla) q.appendChild(rvEl("div", "vin", e.tabla));
+    if (!v) { q.appendChild(rvEl("p", "muted", "Esta pregunta no está en la revisión.")); tarjetas.push(q); return; }
+    q.appendChild(rvEl("p", "enun", v.enunciado));
+    o.p.forEach(function (orig, j) {
+      var d = rvEl("div", "rvo" + (orig === v.correcta ? " cor" : "") + (orig === el && estado !== "anulada" ? " sel" : ""));
+      d.appendChild(rvEl("span", "l", "ABCDEFGH"[j]));
+      var t = rvEl("span", "t", v.opciones[orig]);
+      if (orig === el && estado !== "anulada") t.appendChild(rvEl("span", "tag", orig === v.correcta ? "Su respuesta, correcta" : "Su respuesta"));
+      else if (orig === v.correcta) t.appendChild(rvEl("span", "tag", "Respuesta correcta"));
+      d.appendChild(t); q.appendChild(d);
+    });
+    if (v.retro) { var x = rvEl("div", "rvexp"); x.appendChild(rvEl("b", "", "Por qué es la correcta")); x.appendChild(rvEl("span", "", v.retro)); q.appendChild(x); }
+    if (estado === "mal") {
+      var dt_ = (v.retro_distractores || {})[v.opciones[el]];
+      if (dt_) { var y = rvEl("div", "rvexp"); y.appendChild(rvEl("b", "", "Por qué no era la que usted marcó")); y.appendChild(rvEl("span", "", dt_)); q.appendChild(y); }
+    }
+    tarjetas.push(q);
+  });
+  var pp = REV.puntos_por_item || 1, total = n * pp, pts = bien * pp;
+  var c = rvEl("div", "tarjeta");
+  c.appendChild(rvEl("h2", "", "Su revisión: " + (REV.titulo || "examen")));
+  c.appendChild(rvEl("p", "rvnota", num(pts) + " de " + num(total) + " puntos"));
+  var ul = rvEl("ul", "rvcifras");
+  [bien + " correctas", mal + " incorrectas", blanco + " en blanco", anul + " anuladas"].forEach(function (t) { ul.appendChild(rvEl("li", "", t)); });
+  c.appendChild(ul);
+  c.appendChild(rvEl("p", "aviso", "La nota oficial es la que publica el profesor; esta revisión se calcula en su teléfono."));
+  var f = rvEl("div", "fila"), b = rvEl("button", "", "Ocultar la revisión"); b.type = "button";
+  b.onclick = function () { try { sessionStorage.removeItem(KEY + ":rc"); } catch (e) {} REV = null; R.hidden = true; R.innerHTML = ""; $("rv").hidden = false; $("rv-clave").value = ""; window.scrollTo(0, 0); };
+  f.appendChild(b); c.appendChild(f);
+  R.appendChild(c);
+  tarjetas.forEach(function (t) { R.appendChild(t); });
+  R.appendChild(rvEl("p", "aviso", "La nota oficial es la que publica el profesor; esta revisión se calcula en su teléfono."));
+  $("rv").hidden = true; R.hidden = false;
+  window.scrollTo(0, $("rv-res").offsetTop - 8);
+}
+$("f-rv").onsubmit = async function (ev) {
+  ev.preventDefault(); texto($("rv-err"), "");
+  var v = $("rv-clave").value; if (!v.trim()) { texto($("rv-err"), "Escriba la clave de revisión."); return; }
+  $("rv-abrir").disabled = true; texto($("rv-abrir"), "Abriendo…");
+  await abrirRevision(v, false);
+  $("rv-abrir").disabled = false; texto($("rv-abrir"), "Abrir la revisión");
+};
 
 $("b-copiar").onclick = function () {
   var t = $("codigo"), ok = false;
