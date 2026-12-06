@@ -86,6 +86,11 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 .rvo .l{flex:0 0 1.4em;font-weight:700;color:var(--muted)}
 .rvo.cor{border-color:var(--acc2)}
 .rvo.sel:not(.cor){border-color:var(--alert)}
+.firma-lienzo{display:block;width:100%;max-width:420px;height:150px;background:#fff;border-radius:10px;touch-action:none;margin:8px 0}
+.firma-img{background:#fff;border-radius:8px;max-width:280px;display:block;margin:8px 0}
+.chk{display:flex;gap:10px;align-items:flex-start;margin:10px 0}.chk input{width:24px;height:24px;flex:0 0 24px}
+@media print{body{background:#fff!important;color:#000!important}.fila,#rv,#v-fin>.tarjeta:not(#rv-res),.aviso,button{display:none!important}
+  .rvq,.rvo,.tarjeta{background:#fff!important;color:#000!important;border-color:#999!important;break-inside:avoid}#rv-res{display:block!important}}
 .rvo .tag{display:block;font-size:.85rem;font-weight:700;margin-top:4px}
 .rvo.cor .tag{color:var(--acc2)}
 .rvo.sel:not(.cor) .tag{color:var(--alert)}
@@ -230,7 +235,7 @@ body.tapado #q-cuerpo,body.tapado .pie,body.tapado #marca{visibility:hidden}
 
 <script>
 "use strict";
-var VERSION = "1.6.0";
+var VERSION = "1.7.0";
 var PARAM = new URLSearchParams(location.search);
 var ARCHIVO = (PARAM.get("e") || "examen").replace(/[^a-z0-9_-]/gi, "") + ".cifrado.json";
 var enc = new TextEncoder(), dec = new TextDecoder();
@@ -941,9 +946,71 @@ function pintarRevision() {
   f.appendChild(b); c.appendChild(f);
   R.appendChild(c);
   tarjetas.forEach(function (t) { R.appendChild(t); });
+  R.appendChild(bloqueFirma());
   R.appendChild(rvEl("p", "aviso", "La nota oficial es la que publica el profesor; esta revisión se calcula en su teléfono."));
   $("rv").hidden = true; R.hidden = false;
   window.scrollTo(0, $("rv-res").offsetTop - 8);
+}
+/* 1.7.0: firma del estudiante al cerrar la revisión. Confirma que revisó sus respuestas y la realimentación,
+   escribe su nombre y firma con el dedo. La firma viaja al servidor del profesor atada a la huella de su
+   código; con ella el profesor descarga la constancia firmada. */
+async function huellaCodigo() {
+  var d = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(ST.codigo)));
+  return bytesAb64url(d).slice(0, 22);
+}
+function bloqueFirma() {
+  var c = rvEl("div", "tarjeta"); c.id = "firma";
+  c.appendChild(rvEl("h2", "", "Confirme su revisión y fírmela"));
+  if (ST.firma && ST.firma.ok) {
+    var fd = new Date(ST.firma.t);
+    c.appendChild(rvEl("p", "ok", "Firmó su revisión el " + fd.toLocaleDateString("es-PA", { day: "numeric", month: "long", year: "numeric" }) + " a las " + fd.toLocaleTimeString("es-PA", { hour: "numeric", minute: "2-digit" }) + ". Su profesor ya tiene la constancia."));
+    var im = rvEl("img", "firma-img"); im.src = ST.firma.img; im.alt = "Su firma"; c.appendChild(im);
+    c.appendChild(rvEl("p", "", ST.firma.nombre));
+    var f0 = rvEl("div", "fila"), bp = rvEl("button", "pri", "Guardar mi examen firmado (PDF)"); bp.type = "button";
+    bp.onclick = function () { window.print(); };
+    f0.appendChild(bp); c.appendChild(f0);
+    c.appendChild(rvEl("p", "muted", "En el teléfono, elija «Guardar como PDF» en la ventana de impresión."));
+    return c;
+  }
+  var url = urlMonitoreo((PAQ && PAQ.monitoreo) || (ST.meta && ST.meta.monitoreo));
+  if (!url) { c.appendChild(rvEl("p", "muted", "Este examen no recibe firmas.")); return c; }
+  c.appendChild(rvEl("p", "", "Al firmar deja constancia de que revisó cada pregunta, su respuesta, la correcta y la explicación. Su profesor recibe la firma junto con su examen."));
+  var lb = rvEl("label", "chk"), ch = document.createElement("input"); ch.type = "checkbox";
+  lb.appendChild(ch); lb.appendChild(rvEl("span", "", "Revisé mis respuestas y la realimentación de cada pregunta.")); c.appendChild(lb);
+  var ln = rvEl("label", "campo", "Su nombre completo"), nom = document.createElement("input"); nom.type = "text"; nom.autocomplete = "name"; nom.maxLength = 80;
+  c.appendChild(ln); c.appendChild(nom);
+  c.appendChild(rvEl("label", "campo", "Su firma (con el dedo)"));
+  var cv = document.createElement("canvas"); cv.className = "firma-lienzo"; c.appendChild(cv);
+  var trazos = 0, ctx = null, abajo = false;
+  function prep() { var r = cv.getBoundingClientRect(); cv.width = Math.round(r.width * 2); cv.height = Math.round(r.height * 2); ctx = cv.getContext("2d"); ctx.lineWidth = 5; ctx.lineCap = ctx.lineJoin = "round"; ctx.strokeStyle = "#111"; ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height); trazos = 0; }
+  function pt(e) { var r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; }
+  cv.addEventListener("pointerdown", function (e) { if (!ctx) prep(); abajo = true; cv.setPointerCapture(e.pointerId); var q = pt(e); ctx.beginPath(); ctx.moveTo(q[0], q[1]); });
+  cv.addEventListener("pointermove", function (e) { if (!abajo) return; var q = pt(e); ctx.lineTo(q[0], q[1]); ctx.stroke(); trazos++; });
+  cv.addEventListener("pointerup", function () { abajo = false; });
+  setTimeout(prep, 50);
+  var err = rvEl("p", "error"); err.setAttribute("role", "alert");
+  var fila = rvEl("div", "fila"), bb = rvEl("button", "", "Borrar la firma"), bf = rvEl("button", "pri", "Firmar y enviar");
+  bb.type = bf.type = "button"; bb.onclick = prep;
+  bf.onclick = async function () {
+    texto(err, "");
+    if (!ch.checked) { texto(err, "Marque la casilla de que revisó sus respuestas."); return; }
+    if (nom.value.trim().length < 5) { texto(err, "Escriba su nombre completo."); return; }
+    if (trazos < 15) { texto(err, "Firme en el recuadro blanco."); return; }
+    bf.disabled = true; texto(bf, "Enviando…");
+    var ch2 = document.createElement("canvas"); ch2.width = 420; ch2.height = 150;
+    var x2 = ch2.getContext("2d"); x2.fillStyle = "#fff"; x2.fillRect(0, 0, 420, 150); x2.drawImage(cv, 0, 0, 420, 150);
+    var img = ch2.toDataURL("image/png"), ok = false, msg = "";
+    try {
+      var r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, redirect: "follow", cache: "no-store",
+        body: JSON.stringify({ op: "f", ex: (ST.meta && ST.meta.id) || PAQ.id, ced: cedula(), int: ST.intento || "", disp: dispositivo(), t: ahora(),
+          huella: await huellaCodigo(), nombre: nom.value.trim(), img: img }) });
+      var j = await r.json(); ok = !!(j && j.ok); msg = (j && j.error) || "";
+    } catch (e) { msg = "No hay conexión. Vuelva a intentarlo cuando tenga señal."; }
+    if (ok) { ST.firma = { ok: true, t: ahora(), nombre: nom.value.trim(), img: img }; guardar(); c.replaceWith(bloqueFirma()); return; }
+    bf.disabled = false; texto(bf, "Firmar y enviar"); texto(err, msg || "No se pudo enviar la firma. Vuelva a intentarlo.");
+  };
+  fila.appendChild(bb); fila.appendChild(bf); c.appendChild(fila); c.appendChild(err);
+  return c;
 }
 $("f-rv").onsubmit = async function (ev) {
   ev.preventDefault(); texto($("rv-err"), "");
